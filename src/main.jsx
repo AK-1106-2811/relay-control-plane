@@ -601,7 +601,7 @@ function Metrics() {
   )
 }
 function MapPanel({ expanded = false }) {
-  const { pulls, leases, agents, repo, pr, popup, open, go } = useApp()
+  const { pulls, leases, agents, repo, pr, popup, open, go, user } = useApp()
   const lanes = agents
     .filter((a) => !a.revoked)
     .map((a) => ({
