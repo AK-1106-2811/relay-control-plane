@@ -1,0 +1,1782 @@
+import React, { useState, useEffect, useRef, useContext, createContext } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  LayoutDashboard,
+  GitPullRequest,
+  LockKeyhole,
+  Bot,
+  Activity,
+  Settings,
+  BookOpen,
+  ChevronsUpDown,
+  ChevronDown,
+  ChevronRight,
+  ArrowRight,
+  ArrowUpRight,
+  Search,
+  Bell,
+  Plus,
+  Menu,
+  X,
+  ShieldCheck,
+  Check,
+  GitBranch,
+  Expand,
+  Shrink,
+  Copy,
+  RefreshCw,
+  Pause,
+  TriangleAlert,
+  Info,
+  CircleCheck,
+  Layers,
+  Link2,
+  LoaderCircle,
+  ExternalLink,
+  Workflow,
+  Shield,
+  Download,
+  Eye,
+  Waypoints,
+} from 'lucide-react'
+import claude from '@lobehub/icons-static-svg/icons/claude-color.svg'
+import codex from '@lobehub/icons-static-svg/icons/openai.svg'
+import cursor from '@lobehub/icons-static-svg/icons/cursor.svg'
+import gemini from '@lobehub/icons-static-svg/icons/gemini-color.svg'
+import github from '@lobehub/icons-static-svg/icons/github.svg'
+import '@fontsource-variable/inter'
+import '@fontsource-variable/jetbrains-mono'
+import './style.css'
+
+const Store = createContext()
+const useApp = () => useContext(Store)
+const nav = [
+  ['Overview', LayoutDashboard],
+  ['Pull requests', GitPullRequest],
+  ['Conflicts', Waypoints],
+  ['File leases', LockKeyhole],
+  ['Agents', Bot],
+  ['Activity log', Activity],
+  ['Settings', Settings],
+  ['Quick start', BookOpen],
+]
+const logos = { 'Claude Code': claude, Codex: codex, Cursor: cursor, Gemini: gemini }
+const gh = <img src={github} width="20" alt="GitHub" />
+const colors = {
+  Verified: 'green',
+  Verifying: 'blue',
+  Overlap: 'orange',
+  Blocked: 'red',
+  'Spec drift': 'red',
+  Error: 'red',
+}
+const blocked = (p) => !['Verified', 'Verifying'].includes(p.status)
+const ago = (t) => {
+  const m = Math.max(0, Math.floor((Date.now() - new Date(t)) / 60000))
+  return m < 1
+    ? 'Just now'
+    : m < 60
+      ? m + 'm ago'
+      : m < 1440
+        ? Math.floor(m / 60) + 'h ago'
+        : Math.floor(m / 1440) + 'd ago'
+}
+const remaining = (t) => {
+  const m = Math.max(0, Math.ceil((new Date(t) - Date.now()) / 60000))
+  return m > 60 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : m + 'm'
+}
+const owner = (r) => r.name.split('/').map((x) => x.trim())
+async function api(url, data) {
+  const response = await fetch(
+    url,
+    data === undefined
+      ? {}
+      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) },
+  )
+  const json = await response.json()
+  if (!response.ok)
+    throw Object.assign(new Error(json.error || 'Request failed'), {
+      status: response.status,
+      conflict: json.conflict,
+    })
+  return json
+}
+function Logo() {
+  return (
+    <div className="logo">
+      <img src="/icon.svg" width="33" alt="" />
+      Relay
+    </div>
+  )
+}
+function Agent({ name, size = 21 }) {
+  return (
+    <span className="agent">
+      {logos[name] ? <img src={logos[name]} width={size} height={size} alt="" /> : <Bot size={size} />}
+      <span>{name}</span>
+    </span>
+  )
+}
+function Badge({ status }) {
+  const Icon =
+    status === 'Verified' ? CircleCheck : status === 'Verifying' ? LoaderCircle : TriangleAlert
+  return (
+    <span className={'badge ' + colors[status]}>
+      <Icon size={14} className={status === 'Verifying' ? 'spin' : ''} />
+      {status}
+    </span>
+  )
+}
+function CopyBox({ value }) {
+  const [done, set] = useState(false)
+  return (
+    <div className="copy">
+      <code>{value}</code>
+      <button
+        className="icon"
+        aria-label="Copy"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(value)
+            set(true)
+            setTimeout(() => set(false), 1500)
+          } catch {
+            set(false)
+          }
+        }}
+      >
+        {done ? <Check /> : <Copy />}
+      </button>
+    </div>
+  )
+}
+function Empty({ children }) {
+  return (
+    <div className="empty">
+      <Layers />
+      {children}
+    </div>
+  )
+}
+function Button({ children, primary, ...props }) {
+  return (
+    <button className={primary ? 'btn primary' : 'btn'} {...props}>
+      {children}
+    </button>
+  )
+}
+function Login({ user, error }) {
+  return (
+    <div className="entry">
+      <section className="panel">
+        <Logo />
+        <h1>{user ? 'Connect a repository' : 'Keep coding agents in sync'}</h1>
+        <p>
+          {error ||
+            (!user
+              ? 'Reserve files, catch duplicate fixes and check each pull request against its issue.'
+              : user.practice
+                ? 'Install the app on your training repository, then refresh GitHub access. The Git lesson verifier runs without an external model.'
+                : 'Choose a repository you administer. Review sends open diffs and issue text to the configured model.')}
+        </p>
+        {user?.repos.map((r) => (
+          <Button
+            key={r.id}
+            onClick={() =>
+              api('/api/repos/' + r.id + '/connect', {})
+                .then(() => location.reload())
+                .catch((e) => alert(e.message))
+            }
+          >
+            {gh}
+            {r.name}
+            <Plus />
+          </Button>
+        ))}
+        {user && (
+          <a className="btn" href={user.install}>
+            Install the GitHub App <ExternalLink />
+          </a>
+        )}
+        <a className="btn primary" href="/auth/github">
+          {gh}
+          {user ? 'Refresh GitHub access' : 'Continue with GitHub'}
+        </a>
+      </section>
+    </div>
+  )
+}
+function Shell() {
+  const [user, setUser] = useState(),
+    [data, setData] = useState(),
+    [err, setErr] = useState(''),
+    [id, setId] = useState()
+  const [page, setPage] = useState(
+    nav.find(([name]) => name === decodeURIComponent(location.hash.slice(1)))?.[0] || 'Overview',
+  )
+  const [modal, open] = useState(null),
+    [menu, setMenu] = useState(false),
+    [toast, setToast] = useState(''),
+    [busy, setBusy] = useState(false)
+  const seq = useRef(0)
+  const base = '/api/repos/' + id
+  async function refresh() {
+    const n = ++seq.current
+    try {
+      const d = await api(base)
+      if (seq.current === n) {
+        setData(d)
+        setErr('')
+      }
+    } catch (e) {
+      if (e.status === 401) {
+        setUser(null)
+        open(null)
+      } else setErr('Connection interrupted. Retrying…')
+    }
+  }
+  useEffect(() => {
+    api('/api/me')
+      .then((u) => {
+        setUser(u)
+        setId(u.connected.includes(localStorage.repo) ? localStorage.repo : u.connected[0])
+      })
+      .catch((e) => {
+        setUser(null)
+        if (e.status !== 401) setErr(e.message)
+      })
+  }, [])
+  useEffect(() => {
+    if (id) {
+      refresh()
+      const timer = setInterval(refresh, 8000)
+      return () => clearInterval(timer)
+    }
+  }, [id])
+  useEffect(() => {
+    if (toast) {
+      const t = setTimeout(() => setToast(''), 3000)
+      return () => clearTimeout(t)
+    }
+  }, [toast])
+  useEffect(() => {
+    function key(e) {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+        e.preventDefault()
+        open({ type: 'Search' })
+      }
+      if (e.key === 'Escape') {
+        open(null)
+        setMenu(false)
+      }
+    }
+    function back() {
+      setPage(nav.find(([n]) => n === decodeURIComponent(location.hash.slice(1)))?.[0] || 'Overview')
+      open(null)
+    }
+    window.addEventListener('keydown', key)
+    window.addEventListener('hashchange', back)
+    return () => {
+      window.removeEventListener('keydown', key)
+      window.removeEventListener('hashchange', back)
+    }
+  }, [])
+  const go = (p) => {
+    location.hash = p
+    setPage(p)
+    open(null)
+    setMenu(false)
+    window.scrollTo(0, 0)
+  }
+  async function mutate(path, body = {}, success) {
+    if (busy) return
+    setBusy(true)
+    try {
+      const r = await api(base + path, body)
+      await refresh()
+      if (success) setToast(success)
+      return r
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (user === null || (user && !user.connected.length)) return <Login user={user} error={err} />
+  if (!data)
+    return (
+      <div className="entry">
+        <Logo />
+        {err || <LoaderCircle className="spin" />}
+      </div>
+    )
+  const { repo, pulls, agents, leases, events, jobs } = data
+  const attention = pulls.filter(blocked)
+  const popup = (type, item) => open({ type, item })
+  const pr = (item) => popup('Pull request', item)
+  const newLease = () => popup('New lease')
+  const values = {
+    ...data,
+    user,
+    go,
+    open,
+    popup,
+    pr,
+    mutate,
+    busy,
+    setToast,
+    attention,
+    newLease,
+    refresh,
+  }
+  return (
+    <Store.Provider value={values}>
+      {menu && <button aria-label="Close menu" className="shade" onClick={() => setMenu(false)} />}
+      <aside className={menu ? 'show' : ''}>
+        <Logo />
+        <div className="navlist">
+          {nav.slice(0, 6).map(([name, Icon]) => (
+            <button className={page === name ? 'nav active' : 'nav'} key={name} onClick={() => go(name)}>
+              <Icon />
+              {name}
+              {name === 'Pull requests' && <span className="count">{pulls.length}</span>}
+            </button>
+          ))}
+        </div>
+        <div className="bottom">
+          {user.demo && (
+            <button className="sandbox" onClick={() => popup('Connect GitHub')}>
+              <span>
+                <span className="dot" />
+                Demo workspace
+              </span>
+              <small>
+                Connect GitHub <ArrowRight size={14} />
+              </small>
+            </button>
+          )}
+          {nav
+            .slice(6)
+            .reverse()
+            .map(([name, Icon]) => (
+              <button
+                key={name}
+                className={page === name ? 'nav active' : 'nav'}
+                onClick={() => go(name)}
+              >
+                <Icon />
+                {name}
+                {name === 'Quick start' && <ArrowUpRight className="end" size={15} />}
+              </button>
+            ))}
+        </div>
+        <button className="profile" onClick={() => popup('Account')}>
+          <span className="avatar">{user.demo ? 'AM' : user.login.slice(0, 2).toUpperCase()}</span>
+          <span>
+            {user.login}
+            <small>Administrator</small>
+          </span>
+          <ChevronsUpDown className="end" size={16} />
+        </button>
+      </aside>
+      <div className="body">
+        <header>
+          <button className="icon mobile" aria-label="Menu" onClick={() => setMenu(true)}>
+            <Menu />
+          </button>
+          <button className="repo" onClick={() => popup('Repositories')}>
+            {gh}
+            <span>{owner(repo)[0]}</span>
+            <i>/</i>
+            <b>{owner(repo)[1]}</b>
+            <ChevronDown size={15} />
+          </button>
+          <div className="tools">
+            <button className="search" onClick={() => popup('Search')}>
+              <Search size={16} />
+              <span>Search...</span>
+              <kbd>Ctrl K</kbd>
+            </button>
+            <button
+              className="icon bell"
+              aria-label="Notifications"
+              onClick={() => popup('Notifications')}
+            >
+              <Bell size={19} />
+              {attention.length > 0 && <i />}
+            </button>
+          </div>
+        </header>
+        <main>
+          {user.practice && (
+            <div className="labHint">
+              <span>
+                <b>Private practice</b> · {user.practice} · Main is untouched. Select a PR to see the
+                review.
+              </span>
+              <a
+                className="link"
+                href={'https://github.com/' + repo.name + '/pulls'}
+                target="_blank"
+                rel="noreferrer"
+              >
+                View on GitHub <ExternalLink size={14} />
+              </a>
+            </div>
+          )}
+          {err && <div className="warn">{err}</div>}
+          {jobs.some((j) => j.error) && (
+            <div className="warn">
+              Verification delayed. {jobs.find((j) => j.error).error}. Retrying automatically.
+            </div>
+          )}
+          {repo.paused && (
+            <div className="warn">
+              Lease requests are paused. <button onClick={() => go('Settings')}>Manage settings</button>
+            </div>
+          )}
+          <div className="pageTitle">
+            <h1>{page}</h1>
+            <div className="actions">
+              {page === 'Overview' && (
+                <button className="health" onClick={() => popup('System status')}>
+                  <span className="dot" />
+                  {err
+                    ? 'Reconnecting'
+                    : jobs.some((j) => j.error)
+                      ? 'Review delayed'
+                      : user.practice
+                        ? 'Practice mode'
+                        : 'System online'}
+                </button>
+              )}
+              {['Overview', 'File leases'].includes(page) && (
+                <Button primary disabled={repo.paused} onClick={newLease}>
+                  <Plus />
+                  New lease
+                </Button>
+              )}
+              {page === 'Agents' && (
+                <Button primary onClick={() => popup('Add agent')}>
+                  <Plus />
+                  Add agent
+                </Button>
+              )}
+              {page === 'Pull requests' && !user.demo && (
+                <Button
+                  onClick={() =>
+                    mutate('/sync', {}, 'Verification requested').catch((e) => setToast(e.message))
+                  }
+                >
+                  <RefreshCw />
+                  Recheck all
+                </Button>
+              )}
+              {page === 'Activity log' && (
+                <a
+                  className="btn"
+                  download="relay-events.json"
+                  href={
+                    'data:application/json;charset=utf-8,' +
+                    encodeURIComponent(JSON.stringify(events, null, 2))
+                  }
+                >
+                  <Download />
+                  Export
+                </a>
+              )}
+            </div>
+          </div>
+          {page === 'Overview' ? (
+            <>
+              <Metrics />
+              <MapPanel />
+              <Pulls summary />
+            </>
+          ) : page === 'Pull requests' ? (
+            <Pulls />
+          ) : page === 'Conflicts' ? (
+            <Conflicts />
+          ) : page === 'File leases' ? (
+            <Leases />
+          ) : page === 'Agents' ? (
+            <Agents />
+          ) : page === 'Activity log' ? (
+            <Events />
+          ) : page === 'Settings' ? (
+            <SettingsPage />
+          ) : (
+            <Guide />
+          )}
+        </main>
+      </div>
+      {modal && <WindowFrame key={modal.type + (modal.item?.num || '')} {...modal} />}
+      {toast && (
+        <div className="toast" role="status">
+          <Info size={17} />
+          {toast}
+        </div>
+      )}
+    </Store.Provider>
+  )
+}
+function Spark({ values, color, name }) {
+  const points = values.map((v, i) => [
+    i * (96 / (values.length - 1)),
+    34 - (v / Math.max(...values, 1)) * 28,
+  ])
+  const d = points.reduce((s, [x, y], i) => {
+    if (!i) return 'M0 ' + y
+    const [a, b] = points[i - 1]
+    return s + ` C${(a + x) / 2},${b} ${(a + x) / 2},${y} ${x},${y}`
+  }, '')
+  return (
+    <svg className="spark" viewBox="-2 0 100 39" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id={name} x1="0" y1="0" x2="0" y2="1">
+          <stop stopColor={color} stopOpacity=".2" />
+          <stop offset="1" stopColor={color} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d={d + ' V39 H0Z'} fill={'url(#' + name + ')'} />
+      <path
+        d={d}
+        stroke={color}
+        strokeWidth="2"
+        strokeLinecap="round"
+        fill="none"
+        vectorEffect="non-scaling-stroke"
+      />
+    </svg>
+  )
+}
+function Metrics() {
+  const { leases, pulls, series, go, history, user } = useApp()
+  const values = (kind) =>
+    Array.from({ length: 12 }, (_, i) =>
+      series
+        .filter((x) => x.kind === kind && Math.floor(x.hour / 2) === 11 - i)
+        .reduce((n, x) => n + x.n, 0),
+    )
+  const items = [
+    [Bot, 'Active agents', new Set(leases.map((l) => l.agent)).size, '#7560f6', 'lease', 'Agents'],
+    [LockKeyhole, 'Active leases', leases.length, '#3787f5', 'held', 'File leases'],
+    [GitPullRequest, 'Open PRs', pulls.length, '#16b085', 'merged', 'Pull requests'],
+    [
+      ShieldCheck,
+      'Collisions stopped',
+      values('collision').reduce((a, b) => a + b, 0),
+      '#f38b36',
+      'collision',
+      'Activity log',
+    ],
+  ]
+  const chart = (kind) =>
+    user.demo
+      ? values(kind === 'held' ? 'verified' : kind)
+      : kind === 'held'
+        ? history.map((x) => x.held)
+        : kind === 'lease'
+          ? history.map((x) => x.workers)
+          : values(kind)
+  return (
+    <div className="metrics">
+      {items.map(([Icon, name, num, color, kind, page]) => (
+        <button
+          key={name}
+          className="panel metric"
+          onClick={() => go(page)}
+          title={`${name} · ${user.demo ? 'sample trend' : kind === 'merged' ? 'merges' : name.toLowerCase()} over 24 hours`}
+        >
+          <div>
+            <span style={{ background: color + '17', color }}>
+              <Icon size={18} />
+            </span>
+            {name}
+          </div>
+          <strong>{num}</strong>
+          {kind === 'collision' && <small>24h</small>}
+          <Spark name={kind} color={color} values={chart(kind)} />
+        </button>
+      ))}
+    </div>
+  )
+}
+function MapPanel({ expanded = false }) {
+  const { pulls, leases, agents, repo, pr, popup, open, go } = useApp()
+  const lanes = agents
+    .filter((a) => !a.revoked)
+    .map((a) => ({
+      a,
+      p: pulls.find((p) => p.agent === a.name),
+      l: leases.find((l) => l.agent === a.id),
+    }))
+    .filter((x) => x.p || x.l)
+    .sort((a, b) => (b.p?.num || 0) - (a.p?.num || 0))
+    .slice(0, expanded ? 30 : 4)
+  const n = lanes.length
+  const [focus, setFocus] = useState(null)
+  return (
+    <section className={'panel map' + (expanded ? ' expanded' : '')}>
+      <div className="panelHead">
+        <h2>Agent map</h2>
+        <span className="live">
+          <span className="dot" />
+          Live
+        </span>
+        <div className="legend">
+          {['Verified', 'Verifying', 'Blocked'].map((label, i) => (
+            <span key={label}>
+              <i style={{ background: ['#17b47f', '#5980f7', '#f5a044'][i] }} />
+              {label}
+            </span>
+          ))}
+        </div>
+        <button
+          className="icon expand"
+          aria-label={expanded ? 'Close map' : 'Expand map'}
+          onClick={() => (expanded ? open(null) : popup('Agent map'))}
+        >
+          {expanded ? <Shrink /> : <Expand />}
+        </button>
+      </div>
+      {!n ? (
+        <Empty>
+          <span>No work in progress</span>
+          <Button onClick={() => go('Agents')}>Set up agents</Button>
+        </Empty>
+      ) : (
+        <div className="canvas" style={{ '--rows': n }}>
+          {lanes.map(({ a, p, l }, i) => {
+            const y = (i + 0.5) * 60,
+              mid = n * 30
+            const color = ['#8963ee', '#4987fa', '#f4a144', '#23b795'][i % 4]
+            const state = p?.status === 'Verified' ? 0 : p && blocked(p) ? 2 : 1
+            const bend = (i % 2 ? 1 : -1) * 10
+            const d = `M 0 ${y} H 50 C 110 ${y} 104 ${y + bend} 158 ${y + bend} S 195 ${y} 255 ${y} H 520 C 590 ${y} 626 ${y} 683 ${y}`
+            const tail = `M 683 ${y} C 825 ${y} 765 ${mid} 945 ${mid} H 1000`
+            const select = () => (p ? pr(p) : popup('Lease details', l))
+            const tint = ['#13ae79', '#497cf3', '#ed9129'][state]
+            return (
+              <div
+                key={a.id}
+                className={'lane' + (focus !== null && focus !== i ? ' fade' : '')}
+                style={{ '--y': ((i + 0.5) / n) * 100 + '%', '--color': color, '--tint': tint }}
+                onMouseEnter={() => setFocus(i)}
+                onMouseLeave={() => setFocus(null)}
+              >
+                <div className="tracks">
+                  <svg
+                    width="100%"
+                    height="100%"
+                    viewBox={`0 0 1000 ${n * 60}`}
+                    preserveAspectRatio="none"
+                  >
+                    <path
+                      d={tail}
+                      stroke={state ? '#c8ccdb' : color}
+                      strokeDasharray={state ? '4 6' : undefined}
+                    />
+                    <path d={d} stroke={color} />
+                    <circle r="3" fill={color}>
+                      <animateMotion dur={4 + i + 's'} path={d} repeatCount="indefinite" />
+                    </circle>
+                  </svg>
+                  <span
+                    className="commit"
+                    style={{ left: '15.8%', top: `calc(var(--y) + ${bend}px)` }}
+                  />
+                  {i % 2 === 0 && <span className="commit" style={{ left: '6%' }} />}
+                  <span className="commit" style={{ left: '57%' }} />
+                  <button className="state" title={p?.status || 'Leased'} onClick={select}>
+                    {state === 0 ? (
+                      <Check />
+                    ) : state === 1 ? (
+                      <LoaderCircle className="spin" />
+                    ) : (
+                      <TriangleAlert />
+                    )}
+                  </button>
+                </div>
+                <button className="node" onClick={() => popup('Agent details', a)}>
+                  <Agent name={a.name} size={20} />
+                </button>
+                <button className="prnode" onClick={select}>
+                  <GitPullRequest size={15} />
+                  {p && <b>#{p.num}</b>}
+                  <span>{p?.branch || l?.paths[0]}</span>
+                </button>
+              </div>
+            )
+          })}
+          <button className="mainnode" onClick={() => popup('System status')}>
+            {gh}
+            {user.practice ? 'practice' : repo.branch}
+          </button>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function Pulls({ summary }) {
+  const { pulls, pr, go } = useApp()
+  const [filter, set] = useState('All'),
+    [q, query] = useState('')
+  const list = pulls.filter(
+    (p) =>
+      (filter === 'All' || (filter === 'Blocked' ? blocked(p) : p.status === filter)) &&
+      [p.title, p.agent, p.num, p.branch, p.issue]
+        .join(' ')
+        .toLowerCase()
+        .includes(q.toLowerCase().replace(/^#/, '')),
+  )
+  return (
+    <section className="panel">
+      {summary ? (
+        <div className="panelHead">
+          <h2>Pull requests</h2>
+          <span className="count">{pulls.length}</span>
+          <button className="link end" onClick={() => go('Pull requests')}>
+            View all <ArrowRight size={15} />
+          </button>
+        </div>
+      ) : (
+        <div className="toolbar">
+          <div className="filters">
+            {['All', 'Verified', 'Verifying', 'Blocked'].map((f) => (
+              <button key={f} className={f === filter ? 'selected' : ''} onClick={() => set(f)}>
+                {f}
+              </button>
+            ))}
+          </div>
+          <input value={q} placeholder="Find a pull request" onChange={(e) => query(e.target.value)} />
+        </div>
+      )}
+      <div className="table prtable">
+        <div className="trow th">
+          <span>Pull request</span>
+          <span>Agent</span>
+          <span>Verification</span>
+          <span>Updated</span>
+          <span />
+        </div>
+        {(summary ? list.slice(0, 5) : list).map((p) => (
+          <button key={p.num} className="trow" onClick={() => pr(p)}>
+            <span className="prtitle">
+              <GitPullRequest size={17} />
+              <span>{p.title}</span>
+              <small>#{p.num}</small>
+            </span>
+            <Agent name={p.agent} size={17} />
+            <Badge status={p.status} />
+            <span className="muted">{ago(p.updated)}</span>
+            <ChevronRight size={16} />
+          </button>
+        ))}
+        {!list.length && (
+          <Empty>{pulls.length ? 'No matching PRs' : 'Open pull requests will appear here.'}</Empty>
+        )}
+      </div>
+    </section>
+  )
+}
+function Leases({ subset }) {
+  const { leases, popup } = useApp()
+  return (
+    <section className="panel">
+      {!subset && (
+        <div className="panelHead">
+          <h2>Reserved files</h2>
+          <span className="count">{leases.length}</span>
+        </div>
+      )}
+      {(subset || leases).map((l) => (
+        <button className="listitem" key={l.id} onClick={() => popup('Lease details', l)}>
+          <LockKeyhole />
+          <div>
+            <b>
+              {l.paths[0]} {l.paths.length > 1 ? ' +' + (l.paths.length - 1) : ''}
+            </b>
+            <small>
+              Issue #{l.issue} · {l.name}
+            </small>
+          </div>
+          <span className="end">{remaining(l.expires)} left</span>
+          <ChevronRight />
+        </button>
+      ))}
+      {!(subset || leases).length && <Empty>No active leases</Empty>}
+    </section>
+  )
+}
+function Agents() {
+  const { agents, popup, leases, pulls } = useApp()
+  const list = agents.filter((a) => !a.revoked)
+  return (
+    <div className="agentGrid">
+      {list.map((a) => {
+        const count = leases.filter((l) => l.agent === a.id).length
+        return (
+          <button className="panel agentCard" key={a.id} onClick={() => popup('Agent details', a)}>
+            <div>
+              <Agent name={a.name} size={29} />
+              <ChevronRight />
+            </div>
+            <p>
+              {count ? 'Active' : 'Idle'} · {count} leases ·{' '}
+              {pulls.filter((p) => p.agent === a.name).length} open PRs
+            </p>
+          </button>
+        )
+      })}
+      {!list.length && <Empty>Add an agent to issue its first key.</Empty>}
+    </div>
+  )
+}
+function Events() {
+  const { events } = useApp()
+  const [kind, set] = useState('')
+  const items = events.filter((e) => !kind || e.kind === kind)
+  return (
+    <section className="panel">
+      <div className="panelHead">
+        <h2>Recent events</h2>
+        <select className="end" value={kind} onChange={(e) => set(e.target.value)}>
+          <option value="">All events</option>
+          {[...new Set(events.map((e) => e.kind))].map((k) => (
+            <option value={k} key={k}>
+              {k}
+            </option>
+          ))}
+        </select>
+      </div>
+      {items.map((e) => (
+        <div key={e.id} className="listitem">
+          {['collision', 'error', 'blocked'].includes(e.kind) ? (
+            <TriangleAlert color="#de8116" />
+          ) : (
+            <Activity />
+          )}
+          <div>
+            {e.message}
+            <small>{e.kind}</small>
+          </div>
+          <span className="end" title={new Date(e.at).toLocaleString()}>
+            {ago(e.at)}
+          </span>
+        </div>
+      ))}
+      {!items.length && <Empty>No events recorded</Empty>}
+    </section>
+  )
+}
+function SettingsPage() {
+  const { repo, mutate, busy, setToast, user, popup } = useApp()
+  const [ttl, set] = useState(repo.ttl),
+    [paused, toggle] = useState(repo.paused)
+  return (
+    <div className="stack narrow">
+      <section className="panel pad stack">
+        <h2>Lease policy</h2>
+        <label>
+          Default duration in minutes
+          <input type="number" min="5" max="1440" value={ttl} onChange={(e) => set(e.target.value)} />
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={paused} onChange={(e) => toggle(e.target.checked)} />
+          Pause new leases and renewals
+        </label>
+        <p>
+          Active leases stay valid until they expire or you release them. You can reserve work for 5
+          minutes to 24 hours.
+        </p>
+        <Button
+          primary
+          disabled={busy || ttl < 5 || ttl > 1440}
+          onClick={() =>
+            mutate('/settings', { ttl: Number(ttl), paused }, 'Policy saved').catch((e) =>
+              setToast(e.message),
+            )
+          }
+        >
+          Save policy
+        </Button>
+      </section>
+      {!user.demo && !user.practice && <Protection />}
+      <section className="panel pad stack">
+        <h2>GitHub connection</h2>
+        <p>
+          {user.demo
+            ? 'This local demo uses sample activity. Connect your GitHub App to verify live pull requests.'
+            : repo.name + ' is connected. Require Relay / verification on your protected branch.'}
+        </p>
+        <Button onClick={() => popup(user.demo ? 'Connect GitHub' : 'Repositories')}>
+          {gh}Manage repositories
+        </Button>
+      </section>
+    </div>
+  )
+}
+function Guide() {
+  const { go, popup, user } = useApp()
+  return (
+    <section className="panel pad stack narrow">
+      <h2>1. Connect a repository</h2>
+      <p>
+        Install the GitHub App, sign in as a repository administrator and select the repository to
+        review. Start with a test repository where all contributors use leases.
+      </p>
+      <Button onClick={() => popup(user.demo ? 'Connect GitHub' : 'Repositories')}>
+        {gh}Connect GitHub
+      </Button>
+      <h2>2. Give each agent a key</h2>
+      <p>
+        Add one agent for each independent worker. Store its key as RELAY_TOKEN in your agent’s secret
+        settings. Keep keys out of prompts and commits.
+      </p>
+      <Button onClick={() => go('Agents')}>
+        Manage agents <ArrowRight />
+      </Button>
+      <h2>3. Reserve work before editing</h2>
+      <p>
+        Create a lease for an issue and its files. A folder ending in / includes all files beneath it. If
+        someone else holds the issue or a path, wait for the lease to expire or choose another task.
+      </p>
+      <CopyBox value={'node bin/relay.js reserve 42 src/cart/ tests/cart.test.ts'} />
+      <h2>4. Follow the branch instructions</h2>
+      <p>
+        Use the returned branch and put “Fixes #42” in your pull request description. Keep the lease
+        alive until Relay receives the PR. Every new commit needs a valid lease. Review any blockers in
+        Pull requests.
+      </p>
+      <h2>5. Protect the default branch</h2>
+      <p>
+        In GitHub rulesets, require the Relay / verification check from this App and your Actions tests.
+        Enable the merge queue with one PR per group where available. See the project README for setup
+        and limitations.
+      </p>
+    </section>
+  )
+}
+function WindowFrame({ type, item }) {
+  const { open } = useApp()
+  const ref = useRef()
+  useEffect(() => {
+    const d = ref.current
+    d.showModal()
+    d.querySelector('input:not([type=checkbox])')?.focus()
+    return () => d.close()
+  }, [])
+  return (
+    <dialog
+      ref={ref}
+      className={type === 'Agent map' ? 'wide' : ''}
+      onCancel={() => open(null)}
+      onClick={(e) => {
+        if (e.target === ref.current) open(null)
+      }}
+    >
+      {type === 'Agent map' ? (
+        <MapPanel expanded />
+      ) : (
+        <div className="dialogbody">
+          <div className="dialoghead">
+            <h2>{type}</h2>
+            <button className="icon" aria-label="Close" onClick={() => open(null)}>
+              <X />
+            </button>
+          </div>
+          <div className="stack">
+            <Content type={type} item={item} />
+          </div>
+        </div>
+      )}
+    </dialog>
+  )
+}
+function Content({ type, item }) {
+  const {
+    popup,
+    open,
+    user,
+    repo,
+    leases,
+    pulls,
+    agents,
+    pr,
+    mutate,
+    go,
+    attention,
+    jobs,
+    busy,
+    setToast,
+    usage,
+  } = useApp()
+  const [err, error] = useState(''),
+    [ask, confirm] = useState(false),
+    [q, set] = useState('')
+  const done = () => open(null)
+  async function change(path, body, message) {
+    try {
+      await mutate(path, body, message)
+      done()
+    } catch (e) {
+      error(e.message)
+    }
+  }
+  const warning = err && (
+    <div role="alert" className="warn">
+      {err}
+    </div>
+  )
+  switch (type) {
+    case 'Search': {
+      const match = (v) => v.toLowerCase().includes(q.toLowerCase().replace(/^#/, ''))
+      const hits = [
+        ...pulls.map((p) => ['#' + p.num + ' ' + p.title, () => pr(p), p.branch]),
+        ...leases.map((l) => [l.paths.join(', '), () => popup('Lease details', l), '#' + l.issue]),
+        ...agents
+          .filter((a) => !a.revoked)
+          .map((a) => [a.name, () => popup('Agent details', a), 'Agent']),
+        ...nav.map(([n]) => [n, () => go(n), 'Page']),
+      ].filter(([n, , v]) => match(n + ' ' + v))
+      return (
+        <>
+          <input
+            autoFocus
+            value={q}
+            onChange={(e) => set(e.target.value)}
+            placeholder="Find a PR, agent, file or page"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                hits[0]?.[1]()
+              }
+            }}
+          />
+          <div>
+            {hits.slice(0, 10).map(([n, fn, v], i) => (
+              <button key={i} className="listitem" onClick={fn}>
+                <div>
+                  {n}
+                  <small>{v}</small>
+                </div>
+                <ChevronRight className="end" />
+              </button>
+            ))}
+            {!hits.length && <Empty>No matches</Empty>}
+          </div>
+        </>
+      )
+    }
+    case 'Notifications':
+      return (
+        <>
+          <p>{attention.length} pull requests need your attention.</p>
+          {attention.map((p) => (
+            <button className="listitem" key={p.num} onClick={() => pr(p)}>
+              <div>
+                #{p.num} · {p.title}
+                <small>{p.status}</small>
+              </div>
+              <ChevronRight className="end" />
+            </button>
+          ))}
+          <Button onClick={() => go('Activity log')}>See activity log</Button>
+        </>
+      )
+    case 'Account':
+      return (
+        <>
+          <b>{user.login}</b>
+          <p>Repository administrator · {user.demo ? 'Demo workspace' : 'GitHub'}</p>
+          <Button onClick={() => go('Settings')}>Settings</Button>
+          {!user.demo && (!user.practice || user.hosted) && (
+            <Button onClick={() => api('/api/logout', {}).then(() => location.reload())}>
+              Sign out
+            </Button>
+          )}
+        </>
+      )
+    case 'Repositories':
+      return (
+        <>
+          {user.repos.map((r) => (
+            <button
+              className="listitem"
+              key={r.id}
+              onClick={async () => {
+                if (!user.connected.includes(r.id)) return popup('Connect repository', r)
+                localStorage.repo = r.id
+                location.reload()
+              }}
+            >
+              {gh}
+              {r.name}
+              {r.id === repo.id ? (
+                <Check className="end" />
+              ) : (
+                !user.connected.includes(r.id) && <Plus className="end" />
+              )}
+            </button>
+          ))}
+          {user.practice ? (
+            <a className="btn" href={'https://github.com/' + repo.name + '/pulls'}>
+              Open practice PRs <ExternalLink />
+            </a>
+          ) : user.demo ? (
+            <Button onClick={() => popup('Connect GitHub')}>Connect GitHub</Button>
+          ) : (
+            <a className="btn" href={user.install}>
+              Install on GitHub <ExternalLink />
+            </a>
+          )}
+        </>
+      )
+    case 'Connect repository':
+      return (
+        <>
+          <p>
+            Reviewing {item.name} sends issue text and open changes to the configured model provider.
+            Confirm you have permission to share this code.
+          </p>
+          {warning}
+          <Button
+            primary
+            onClick={() =>
+              api('/api/repos/' + item.id + '/connect', {})
+                .then(() => {
+                  localStorage.repo = item.id
+                  location.reload()
+                })
+                .catch((e) => error(e.message))
+            }
+          >
+            Enable reviews
+          </Button>
+        </>
+      )
+    case 'Connect GitHub':
+      return (
+        <>
+          <p>
+            This sandbox runs on your computer with sample data. Live reviews need a hosted Relay server
+            and GitHub App credentials.
+          </p>
+          <ol>
+            <li>
+              Follow the deployment instructions in README.md to configure PostgreSQL, HTTPS and the
+              model endpoint.
+            </li>
+            <li>
+              Create a GitHub App with Checks write access and the webhook events listed in the README.
+            </li>
+            <li>Start Relay in live mode. Sign in with GitHub and select a repository.</li>
+          </ol>
+          <a
+            className="btn primary"
+            href="https://github.com/settings/apps/new"
+            target="_blank"
+            rel="noreferrer"
+          >
+            {gh}Create GitHub App <ExternalLink />
+          </a>
+          <Button onClick={() => go('Quick start')}>Read quick start</Button>
+        </>
+      )
+    case 'System status':
+      return (
+        <>
+          <p>
+            {user.demo
+              ? 'Local demo · Sample PRs and verification results. Lease requests run against an in-memory database.'
+              : 'Connected to GitHub · ' + repo.name}
+          </p>
+          <div className="listitem">
+            <LockKeyhole />
+            Lease service<span className="end">{repo.paused ? 'Paused' : 'Online'}</span>
+          </div>
+          <div className="listitem">
+            <GitBranch />
+            {user.practice ? 'Practice branch' : 'Default branch'}
+            <span className="end">{user.practice || repo.branch}</span>
+          </div>
+          <div className="listitem">
+            <Workflow />
+            Review jobs<span className="end">{jobs.length} queued or running</span>
+          </div>
+          {!user.demo && (
+            <div className="listitem">
+              <Bot />
+              {user.practice ? 'Lesson reviews today (UTC)' : 'Model calls today (UTC)'}
+              <span className="end">
+                {usage.calls} / {usage.limit}
+              </span>
+            </div>
+          )}
+          {jobs.map((j) => (
+            <p key={j.target}>
+              {j.target} · {j.error || 'Queued'} · {j.attempts} retries
+            </p>
+          ))}
+          <p>
+            {user.practice
+              ? 'Only PRs targeting the practice branch are checked. ' +
+                (user.hosted
+                  ? 'Relay publishes GitHub Check Runs. '
+                  : 'GitHub commit statuses are advisory. ') +
+                'The verifier recognizes a small set of Git commands.'
+              : 'Branch protection is managed in GitHub. Require Relay / verification and CI checks before merging.'}
+          </p>
+        </>
+      )
+    case 'Pull request': {
+      const p = pulls.find((x) => x.num === item.num) || item
+      const lease = leases.find((l) => l.branch === p.branch)
+      return (
+        <>
+          <div className="between">
+            <Badge status={p.status} />
+            <span className="muted">
+              #{p.num} · {ago(p.updated)}
+            </span>
+          </div>
+          <h2>{p.title}</h2>
+          <Agent name={p.agent} />
+          <CopyBox value={p.branch} />
+          <h3>Verification report</h3>
+          <p>{p.detail.reason}</p>
+          {p.detail.conflicts?.length > 0 && (
+            <Button primary onClick={() => go('Conflicts')}>
+              Compare competing fixes <ArrowRight />
+            </Button>
+          )}
+          {p.detail.conflicts?.map((c) => (
+            <button
+              className="listitem"
+              key={c.number}
+              onClick={() => {
+                const peer = pulls.find((a) => a.num === c.number)
+                if (peer) pr(peer)
+              }}
+            >
+              <TriangleAlert />
+              <div>
+                #{c.number} · {c.relation}
+                <small>{c.evidence}</small>
+              </div>
+              <ChevronRight />
+            </button>
+          ))}
+          <h3>{p.issue ? 'Issue #' + p.issue : 'No linked issue'}</h3>
+          <p>
+            {p.detail.issueTitle} · {p.detail.peers} other open PRs in review
+          </p>
+          <h3>Files changed</h3>
+          {p.detail.files.map((f) => (
+            <code key={f}>{f}</code>
+          ))}
+          {lease && (
+            <Button onClick={() => popup('Lease details', lease)}>
+              View lease <ArrowRight />
+            </Button>
+          )}
+          {!user.demo && (
+            <a
+              className="btn primary"
+              href={'https://github.com/' + repo.name + '/pull/' + p.num}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Open on GitHub <ExternalLink />
+            </a>
+          )}
+        </>
+      )
+    }
+    case 'Lease details': {
+      const l = leases.find((l) => l.id === item.id)
+      if (!l) return <p>This lease is no longer active.</p>
+      return (
+        <>
+          <div className="between">
+            <Agent name={l.name} />
+            <span>{remaining(l.expires)} left</span>
+          </div>
+          <h3>Issue #{l.issue} · Reserved paths</h3>
+          {l.paths.map((f) => (
+            <code key={f}>{f}</code>
+          ))}
+          <h3>Use this branch before editing</h3>
+          <CopyBox value={'git switch -c ' + l.branch} />
+          <p>Include this line in the pull request description.</p>
+          <CopyBox value={'Fixes #' + l.issue} />
+          {warning}
+          {ask ? (
+            <>
+              <p>
+                Release this reservation? Other agents can immediately claim these files. Future commits
+                will need a new lease.
+              </p>
+              <Button
+                disabled={busy}
+                onClick={() => change('/leases/' + l.id + '/release', {}, 'Lease released')}
+              >
+                Confirm release
+              </Button>
+            </>
+          ) : (
+            <div className="between">
+              <Button onClick={() => confirm(true)}>Release lease</Button>
+              <Button
+                disabled={busy || repo.paused}
+                primary
+                onClick={() =>
+                  change(
+                    '/leases/' + l.id + '/renew',
+                    { ttl: Math.min(1440, Math.ceil((new Date(l.expires) - Date.now()) / 60000) + 30) },
+                    'Lease renewed',
+                  )
+                }
+              >
+                Extend 30 min
+              </Button>
+            </div>
+          )}
+        </>
+      )
+    }
+    case 'Agent details':
+      return (
+        <>
+          <Agent name={item.name} size={26} />
+          <p>Last lease activity {ago(item.seen)}</p>
+          <Leases subset={leases.filter((l) => l.agent === item.id)} />
+          {warning}
+          {ask ? (
+            <>
+              <p>This disables the key and releases all of this agent’s leases immediately.</p>
+              <Button
+                disabled={busy}
+                onClick={() => change('/agents/' + item.id + '/revoke', {}, 'Agent revoked')}
+              >
+                Confirm revocation
+              </Button>
+            </>
+          ) : (
+            <Button onClick={() => confirm(true)}>Revoke agent</Button>
+          )}
+        </>
+      )
+    case 'Compare fixes':
+      return <Comparison pair={item} />
+    case 'New lease':
+    case 'Add agent':
+      return <Create agentMode={type === 'Add agent'} />
+    case 'Agent key':
+      return (
+        <>
+          <p>Save the key for {item.name} now. It will only appear once.</p>
+          <CopyBox value={item.key} />
+          <p>
+            Set RELAY_TOKEN to this key and RELAY_URL to {location.origin} in the agent’s environment.
+          </p>
+          <Button primary onClick={() => popup('New lease')}>
+            Reserve files
+          </Button>
+        </>
+      )
+  }
+}
+function Create({ agentMode }) {
+  const { agents, mutate, popup, repo, busy, user } = useApp()
+  const [err, error] = useState(''),
+    [conflict, set] = useState()
+  const list = agents.filter((a) => !a.revoked)
+  async function submit(e) {
+    e.preventDefault()
+    error('')
+    set(null)
+    const form = Object.fromEntries(new FormData(e.target))
+    try {
+      if (agentMode) return popup('Agent key', await mutate('/agents', form))
+      const { lease } = await mutate(
+        '/leases',
+        {
+          ...form,
+          issue: Number(form.issue),
+          ttl: Number(form.ttl),
+          paths: form.paths
+            .split(/[\n,]/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+        },
+        'Files reserved',
+      )
+      popup('Lease details', { ...lease, name: list.find((a) => a.id === form.agent).name })
+    } catch (e) {
+      error(e.message)
+      set(e.conflict)
+    }
+  }
+  if (!agentMode && !list.length)
+    return (
+      <>
+        <p>Register an agent to reserve files.</p>
+        <Button onClick={() => popup('Add agent')}>Add agent</Button>
+      </>
+    )
+  return (
+    <form className="stack" onSubmit={submit}>
+      {agentMode ? (
+        <>
+          <p>Use a unique name for each worker. Relay will generate a repository-specific access key.</p>
+          <label>
+            Agent name
+            <input required name="name" maxLength="42" placeholder="e.g. Claude Code 2" autoFocus />
+          </label>
+        </>
+      ) : (
+        <>
+          <p>Reserve an issue and its files so other agents know to wait.</p>
+          <label>
+            Agent
+            <select name="agent">
+              {list.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Issue number
+            <input type="number" min="1" name="issue" required placeholder="e.g. 252" />
+          </label>
+          <label>
+            Files or folders
+            <textarea required name="paths" rows="3" placeholder={'src/cart/\ntests/cart.test.ts'} />
+            <small>One path per line. End a folder with / to include its contents.</small>
+          </label>
+          <label>
+            Duration (minutes)
+            <input type="number" name="ttl" required min="5" max="1440" defaultValue={repo.ttl} />
+          </label>
+        </>
+      )}
+      {err && (
+        <div className="warn" role="alert">
+          {err}
+          {conflict && (
+            <div>Try again in {remaining(conflict.expires)} or choose a different scope.</div>
+          )}
+        </div>
+      )}
+      <Button disabled={busy} primary>
+        {agentMode ? 'Generate key' : 'Create lease'}
+        <ArrowRight />
+      </Button>
+    </form>
+  )
+}
+createRoot(document.getElementById('root')).render(<Shell />)
+
+function Conflicts() {
+  const { pulls, popup, holds, rules, busy, mutate, setToast, pr, user, repo } = useApp()
+  const [confirm, request] = useState('')
+  const pairs = []
+  for (const p of pulls)
+    for (const link of p.detail.conflicts || []) {
+      const other = pulls.find((x) => x.num === link.number)
+      if (
+        other &&
+        !pairs.some((x) => x.a === other && x.b === p) &&
+        !holds.some((h) => [p.num, other.num].includes(h.num))
+      )
+        pairs.push({ a: p, b: other, link })
+    }
+  const action = (path, msg) => async () => {
+    if (confirm !== path) return request(path)
+    try {
+      await mutate(path, {}, msg)
+      request('')
+    } catch (e) {
+      setToast(e.message)
+    }
+  }
+  return (
+    <div className="stack conflicts">
+      <section className="panel">
+        <div className="panelHead">
+          <h2>Competing fixes</h2>
+          <span className="count">{pairs.length}</span>
+        </div>
+        {pairs.map((pair) => (
+          <div className="pair" key={pair.a.num + '-' + pair.b.num}>
+            <div className="between">
+              <span className="badge orange">
+                <TriangleAlert size={14} />
+                {pair.link.relation}
+              </span>
+            </div>
+            <h2>{pair.link.evidence || pair.a.detail.reason}</h2>
+            <div className="pairgrid">
+              {[pair.a, pair.b].map((p) => (
+                <button key={p.num} onClick={() => pr(p)} className="pick">
+                  <Agent name={p.agent} />
+                  <b>
+                    #{p.num} · {p.title}
+                  </b>
+                  <code>{p.detail.files[0]}</code>
+                </button>
+              ))}
+            </div>
+            <div className="between">
+              <p>Choose which agent should stop retrying.</p>
+              <Button primary onClick={() => popup('Compare fixes', pair)}>
+                Compare fixes <ArrowRight />
+              </Button>
+            </div>
+          </div>
+        ))}
+        {!pairs.length && <Empty>No undecided overlaps</Empty>}
+      </section>
+      <section className="panel">
+        <div className="panelHead">
+          <h2>Paused work</h2>
+          <span className="count">{holds.length}</span>
+        </div>
+        {holds.map((h) => {
+          const path = '/resume/' + h.num
+          return (
+            <div className="listitem" key={path}>
+              <Pause />
+              <div>
+                <b>
+                  #{h.num} · {pulls.find((p) => p.num === h.num)?.title}
+                </b>
+                <small>{h.reason}</small>
+                {!user.demo && (
+                  <a
+                    className="link"
+                    href={'https://github.com/' + repo.name + '/pull/' + h.num}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Review on GitHub <ExternalLink size={13} />
+                  </a>
+                )}
+              </div>
+              <div className="end">
+                <Button disabled={busy} onClick={action(path, 'Pause cleared')}>
+                  {confirm === path ? 'Confirm' : 'Resume'}
+                </Button>
+              </div>
+            </div>
+          )
+        })}
+        <p className="explain">
+          After three consecutive commits fail the same type of review, Relay stops renewals for that
+          issue and tells the agent to wait. Resolve the problem before resuming.
+        </p>
+      </section>
+      <section className="panel">
+        <div className="panelHead">
+          <h2>Linked files</h2>
+          <span className="count">{rules.length}</span>
+        </div>
+        {rules.map((rule) => {
+          const path = '/rules/' + rule.id + '/remove'
+          return (
+            <div key={path} className="listitem">
+              <Link2 />
+              <div>
+                <code>
+                  {rule.first_path} ↔ {rule.second_path}
+                </code>
+                <small>From {rule.origin}</small>
+              </div>
+              <div className="end">
+                <Button disabled={busy} onClick={action(path, 'Rule removed')}>
+                  {confirm === path ? 'Confirm' : 'Remove'}
+                </Button>
+              </div>
+            </div>
+          )
+        })}
+        <p className="explain">
+          When one file is reserved, other leases can’t claim its linked file. Create a rule while
+          comparing two fixes. Existing reservations remain unchanged.
+        </p>
+      </section>
+    </div>
+  )
+}
+function Comparison({ pair }) {
+  const { a, b } = pair
+  const { mutate, busy, open } = useApp()
+  const [keep, choose] = useState(a.num),
+    [link, toggle] = useState(false),
+    [err, error] = useState('')
+  const [first, setFirst] = useState(a.detail.files[0]),
+    [second, setSecond] = useState(b.detail.files[0])
+  const [lead, stop] = keep === a.num ? [a, b] : [b, a]
+  const other = stop.detail.files.filter((x) => !lead.detail.files.includes(x))
+  async function save() {
+    try {
+      await mutate(
+        '/decisions',
+        {
+          keep,
+          pause: stop.num,
+          keepSha: lead.sha,
+          pauseSha: stop.sha,
+          pair: link ? (lead === a ? [first, second] : [second, first]) : undefined,
+        },
+        'Pause saved',
+      )
+      open(null)
+    } catch (e) {
+      error(e.message)
+    }
+  }
+  return (
+    <>
+      <p>{pair.link.evidence || a.detail.reason}</p>
+      <h3>Which change should lead?</h3>
+      {[a, b].map((p) => (
+        <button
+          key={p.num}
+          className={'pick ' + (p.num === keep ? 'chosen' : '')}
+          onClick={() => choose(p.num)}
+        >
+          <div className="between">
+            <Agent name={p.agent} />
+            <span>{p.num === keep ? 'Keep working' : 'Pause retries'}</span>
+          </div>
+          <b>
+            #{p.num} · {p.title}
+          </b>
+          <small>
+            Issue #{p.issue} · {p.detail.files.length} files
+          </small>
+        </button>
+      ))}
+      <div className="impact">
+        <h3>Before closing #{stop.num}</h3>
+        <p>
+          {other.length
+            ? 'Review changes unique to this PR.'
+            : 'Check both patches for unique tests and requirements.'}
+        </p>
+        {other.map((f) => (
+          <code key={f}>{f}</code>
+        ))}
+      </div>
+      {first && second && (
+        <>
+          <label className="check">
+            <input type="checkbox" checked={link} onChange={(e) => toggle(e.target.checked)} />
+            Prevent this file pair from racing again
+          </label>
+          {link && (
+            <>
+              {[a, b].map((p) => (
+                <label key={p.num}>
+                  From #{p.num}
+                  <select
+                    value={p === a ? first : second}
+                    onChange={(e) => (p === a ? setFirst : setSecond)(e.target.value)}
+                  >
+                    {p.detail.files.map((f) => (
+                      <option key={f}>{f}</option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+              {first === second && (
+                <p>Choose two different files. Identical paths are already protected.</p>
+              )}
+            </>
+          )}
+        </>
+      )}
+      <p>
+        Relay will stop renewals and tell the agent to pause on its next status check. Both PRs stay open
+        and must pass review on GitHub.
+      </p>
+      {err && <div className="warn">{err}</div>}
+      <Button disabled={busy || (link && first === second)} primary onClick={save}>
+        <Pause />
+        Pause #{stop.num}
+        {link ? ' and link files' : ''}
+      </Button>
+    </>
+  )
+}
+
+function Protection() {
+  const { repo } = useApp()
+  const [rules, set] = useState(),
+    [err, error] = useState(''),
+    [loading, load] = useState(false)
+  const url = '/api/repos/' + repo.id
+  async function check() {
+    load(true)
+    error('')
+    set(null)
+    try {
+      set(await api(url + '/protection'))
+    } catch (e) {
+      error(e.message)
+    } finally {
+      load(false)
+    }
+  }
+  return (
+    <section className="panel pad stack">
+      <h2>Protect {repo.branch}</h2>
+      <p>
+        Download a disabled ruleset for this app. Import it in GitHub, review your existing CI
+        requirements and activate the rule when your team is ready.
+      </p>
+      <a className="btn" download href={url + '/ruleset'}>
+        <Download />
+        Download ruleset
+      </a>
+      <a
+        className="link"
+        target="_blank"
+        rel="noreferrer"
+        href={'https://github.com/' + repo.name + '/settings/rules'}
+      >
+        Open GitHub rulesets <ExternalLink size={15} />
+      </a>
+      <Button primary onClick={check} disabled={loading}>
+        <ShieldCheck />
+        {loading ? 'Checking…' : 'Check active rules'}
+      </Button>
+      {err && <div className="warn">{err}</div>}
+      {rules && (
+        <>
+          <div>
+            {[
+              ['check', 'Relay check tied to this app'],
+              ['pull', 'Pull request required'],
+              ['queue', 'Merge queue enabled'],
+            ].map(([key, label]) => (
+              <div className="listitem" key={key}>
+                {rules[key] ? <CircleCheck color="green" /> : <Info />}
+                {label}
+                <span className="end">{rules[key] ? 'Found' : 'Not found'}</span>
+              </div>
+            ))}
+          </div>
+          <small>
+            Checks active rulesets only. Review bypass permissions, classic protection and queue settings
+            in GitHub.
+          </small>
+        </>
+      )}
+    </section>
+  )
+}

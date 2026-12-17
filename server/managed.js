@@ -1,0 +1,249 @@
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
+import express from 'express'
+import helmet from 'helmet'
+import cookieParser from 'cookie-parser'
+import { rateLimit } from 'express-rate-limit'
+import { existsSync } from 'node:fs'
+import { connect, token, enqueue } from './db.js'
+import { application } from './app.js'
+import { appClient, ingest } from './github.js'
+import { runOne, maintain } from './worker.js'
+import { lessonReview } from './lesson.js'
+import { pathToFileURL } from 'node:url'
+
+export function seal(config, key) {
+  const iv = randomBytes(12)
+  const aes = createCipheriv('aes-256-gcm', Buffer.from(key, 'hex'), iv)
+  const ct = Buffer.concat([aes.update(JSON.stringify(config)), aes.final()])
+  return Buffer.concat([iv, aes.getAuthTag(), ct]).toString('base64')
+}
+export function unseal(payload, key) {
+  const bytes = Buffer.from(payload, 'base64')
+  const aes = createDecipheriv('aes-256-gcm', Buffer.from(key, 'hex'), bytes.subarray(0, 12))
+  aes.setAuthTag(bytes.subarray(12, 28))
+  return JSON.parse(Buffer.concat([aes.update(bytes.subarray(28)), aes.final()]).toString('utf8'))
+}
+export function manifest(origin, owner) {
+  return {
+    name: 'Relay Lessons ' + owner,
+    url: origin,
+    hook_attributes: { url: origin + '/webhooks/github', active: true },
+    redirect_url: origin + '/setup/return',
+    callback_urls: [origin + '/auth/callback'],
+    setup_url: origin + '/auth/github',
+    public: false,
+    default_permissions: { checks: 'write', contents: 'read', issues: 'read', pull_requests: 'read' },
+    default_events: ['pull_request', 'issues', 'check_run'],
+  }
+}
+export function restrictedClient(call, branch) {
+  return async (path, ...rest) => {
+    if (path.startsWith('/pulls?')) path += '&base=' + encodeURIComponent(branch)
+    const result = await call(path, ...rest)
+    if (/^\/pulls\/\d+$/.test(path) && result.base.ref !== branch)
+      throw Error('Branch changed during review')
+    return result
+  }
+}
+function startJobs(db, repo, branch) {
+  const client = async (r) => {
+    if (r.id !== repo) throw Error('Unexpected repository')
+    return restrictedClient(await appClient(r), branch)
+  }
+  let timer,
+    running = false,
+    again = false,
+    closed = false
+  // One free instance. A webhook wakes the queue, while an empty queue goes completely idle.
+  async function drain() {
+    if (running) {
+      again = true
+      return
+    }
+    if (closed) return
+    clearTimeout(timer)
+    running = true
+    try {
+      do {
+        again = false
+        while (!closed && (await runOne(db, client, lessonReview))) {}
+        const next = await db.one(
+          `select min(extract(epoch from (greatest(due,case when owner is not null then until_time else due end)-now()))) seconds from jobs`,
+        )
+        if (next?.seconds != null)
+          timer = setTimeout(drain, Math.max(1200, Number(next.seconds) * 1000 + 50))
+      } while (again && !closed)
+    } catch (e) {
+      console.error('Worker retry', e.code || e.name)
+      timer = setTimeout(drain, 30000)
+    } finally {
+      running = false
+    }
+  }
+  async function recover() {
+    try {
+      await maintain(db)
+      await db.tx(async (t) => {
+        const r = await t.one('select id from repos where id=$1 and not disabled for update', [repo])
+        if (r && !(await t.one('select 1 from jobs where repo=$1', [repo]))) await enqueue(t, repo)
+      })
+    } catch (e) {
+      console.error('Recovery failed', e.code || e.name)
+    }
+    await drain()
+  }
+  process.on('relay:queued', drain)
+  const reconciliation = setInterval(recover, 3600000)
+  recover()
+  return async () => {
+    closed = true
+    clearTimeout(timer)
+    clearInterval(reconciliation)
+    process.off('relay:queued', drain)
+    while (running) await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
+export async function serve() {
+  if (existsSync('/etc/secrets/relay.env')) process.loadEnvFile('/etc/secrets/relay.env')
+  const env = process.env
+  const origin = env.RENDER_EXTERNAL_URL || env.ORIGIN
+  const owner = env.RELAY_OWNER_ID,
+    repo = env.RELAY_REPO_ID,
+    branch = env.PRACTICE_BRANCH
+  if (
+    !/^https:\/\/[a-z0-9.-]+$/.test(origin) ||
+    !env.DATABASE_URL ||
+    !/^[a-f0-9]{64}$/.test(env.RELAY_MASTER_KEY) ||
+    !/^\d+$/.test(owner) ||
+    !/^\d+$/.test(repo) ||
+    !/^relay-lab\/[a-zA-Z0-9_-]+$/.test(branch)
+  )
+    throw Error('Invalid private pilot settings')
+  Object.assign(env, { ORIGIN: origin, MODEL_NAME: 'git-lesson-v1', PROXY_HOPS: '1' })
+  const db = await connect(env.DATABASE_URL)
+  await db.all(
+    'create table if not exists relay_registration(singleton boolean primary key default true check(singleton),encrypted text not null)',
+  )
+  const root = express()
+  root.set('trust proxy', 1)
+  root.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: { 'form-action': ["'self'", 'https://github.com'], 'frame-ancestors': ["'none'"] },
+      },
+    }),
+  )
+  root.use(cookieParser())
+  root.get('/livez', (_req, res) => res.json({ ok: true }))
+  let inner, stop
+  function enable(config) {
+    if (inner) return
+    Object.assign(env, config)
+    inner = application(db, false, async (t, event, delivery, p) => {
+      if (event === 'installation' || event === 'installation_repositories')
+        return ingest(t, event, delivery, p)
+      if (String(p.repository?.id) !== repo || !['pull_request', 'issues', 'check_run'].includes(event))
+        return 'ignored'
+      if (
+        event === 'pull_request' &&
+        p.pull_request?.base?.ref !== branch &&
+        p.changes?.base?.ref?.from !== branch
+      )
+        return 'ignored'
+      return ingest(t, event, delivery, p)
+    })
+    stop = startJobs(db, repo, branch)
+  }
+  const row = await db.one('select encrypted from relay_registration')
+  if (row) enable(unseal(row.encrypted, env.RELAY_MASTER_KEY))
+  const noStore = (_req, res, next) => {
+    res.set('Cache-Control', 'no-store')
+    next()
+  }
+  root.use('/setup', noStore, rateLimit({ limit: 15, windowMs: 60000 }))
+  root.get('/setup', (req, res) => {
+    if (inner) return res.redirect('/')
+    const state = token()
+    res.cookie('__Host-registration', state, {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'lax',
+      maxAge: 600000,
+      path: '/',
+    })
+    const spec = JSON.stringify(manifest(origin, owner))
+      .replaceAll('&', '&amp;')
+      .replaceAll('"', '&quot;')
+    res.type('html')
+      .send(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Relay · Connect GitHub</title><style>body{background:#f7f8fd;color:#202439;font:16px/1.6 system-ui;margin:0;padding:8vh 5%}main{margin:auto;background:white;box-shadow:0 6px 30px #19193a09;border:1px solid #e1e4ed;padding:clamp(18px,5vw,46px);max-width:480px;border-radius:20px}b{color:#6253ed;font-size:21px}h1{line-height:1.2;letter-spacing:-1px}li{margin:16px 0}button{background:#6253ed;color:white;font:600 15px system-ui;padding:15px 20px;width:100%;border:none;border-radius:10px;cursor:pointer}small{display:block;margin-top:18px;color:#636d7d}</style></head>
+  <body><main><b>Relay</b><h1>Connect your practice repository</h1>
+  <ol><li>Create a private GitHub App owned by your account.</li><li>Choose <strong>Only select repositories</strong> and select your training repository.</li><li>Sign in with GitHub to open Relay and start the checks.</li></ol>
+  <form method="post" action="https://github.com/settings/apps/new?state=${state}"><input type="hidden" name="manifest" value="${spec}"><button>Create private GitHub App →</button></form>
+  <small>GitHub grants read access to code, issues and PRs, plus permission to publish checks. Relay cannot push commits or merge PRs. This pilot compares Git exercises without sending code to an external model.</small></main></body></html>`)
+  })
+  root.get('/setup/return', async (req, res) => {
+    if (inner) return res.redirect('/')
+    if (
+      !req.query.state ||
+      req.query.state !== req.cookies['__Host-registration'] ||
+      typeof req.query.code !== 'string' ||
+      !/^[A-Za-z0-9_-]{6,200}$/.test(req.query.code)
+    )
+      return res.status(403).send('Registration expired. Reopen setup.')
+    res.clearCookie('__Host-registration', { path: '/', secure: true })
+    const result = await fetch(
+      'https://api.github.com/app-manifests/' + req.query.code + '/conversions',
+      {
+        method: 'POST',
+        headers: { accept: 'application/vnd.github+json', 'user-agent': 'relay-lessons' },
+        signal: AbortSignal.timeout(15000),
+      },
+    )
+    if (!result.ok)
+      return res
+        .status(409)
+        .send('GitHub could not complete registration. Check the app under Developer settings.')
+    const app = await result.json()
+    if (
+      String(app.owner?.id) !== owner ||
+      !app.pem ||
+      !app.client_secret ||
+      !app.webhook_secret ||
+      !app.slug
+    )
+      return res.status(403).send('Only the configured owner may register this service.')
+    const config = {
+      GH_APP_ID: String(app.id),
+      GH_APP_SLUG: app.slug,
+      GH_CLIENT_ID: app.client_id,
+      GH_CLIENT_SECRET: app.client_secret,
+      GH_PRIVATE_KEY: app.pem,
+      GH_WEBHOOK_SECRET: app.webhook_secret,
+    }
+    const inserted = await db.one(
+      'insert into relay_registration(encrypted) values($1) on conflict do nothing returning singleton',
+      [seal(config, env.RELAY_MASTER_KEY)],
+    )
+    if (!inserted) return res.status(409).send('Already configured')
+    enable(config)
+    res.redirect('https://github.com/apps/' + app.slug + '/installations/new')
+  })
+  root.use((req, res, next) => {
+    if (inner) return inner(req, res, next)
+    if (req.path === '/') return res.redirect('/setup')
+    res.status(503).json({ error: 'Awaiting GitHub registration' })
+  })
+  root.use((e, req, res, next) => {
+    console.error('Setup error', e.code || e.name)
+    res.status(500).send('Setup failed. Check the service log.')
+  })
+  const service = root.listen(Number(env.PORT || 4310), '0.0.0.0', () =>
+    console.log('Relay pilot ready'),
+  )
+  process.once('SIGTERM', async () => {
+    service.close()
+    await stop?.()
+    await db.close()
+  })
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await serve()

@@ -1,2 +1,96 @@
-# relay-control-plane
-Relay · agent coordination, review and conflict prevention
+# Relay
+
+Relay coordinates coding agents working on a shared GitHub repository. It reserves issues and paths, compares open pull requests, and lets a maintainer resolve duplicate work and prevent a repeat.
+
+## Try it in two minutes
+
+Use Node.js 24. On Windows, double-click **Start demo.cmd**. On other systems, or to build from source, run the following in this folder.
+
+```sh
+npm ci
+npm run build
+npm start
+```
+
+Open [the local dashboard](http://127.0.0.1:4310). The default server binds to loopback. Sample PRs, timestamps, charts and verifier results are seeded. Actions such as reserving work, pausing a PR, issuing keys, enforcing linked paths and exporting events use the real API. The demo database lives in memory and resets on restart unless you set `DEMO_DIR` to a writable directory. Never expose the demo through a tunnel.
+
+1. Go to **Conflicts → Compare fixes**. Codex and Claude Code both rotate tokens, in different files. Choose one change to keep working on. Check the option to prevent the file pair from racing again.
+2. Pause the other PR. Relay shows its unique files and stops renewals for the paused issue. Only a maintainer can resume it. The pause does not approve either PR or write to GitHub.
+3. Under **File leases**, release the paused PR's lease. Request its path for a new issue while the other file remains leased. The linked-file rule blocks it. Remove that rule under **Conflicts** to undo the protection.
+4. Add an agent and save the one-time key. Follow [the agent setup instructions](AGENTS-GUIDE.md) to call Relay from another machine in live mode or from this computer in demo mode.
+
+The [product note](PRODUCT.md) explains what existing tools cover, the feature hypothesis, and what a pilot should measure.
+
+## Live deployment
+
+Use a test repository first. The current policy covers **every open PR** in a connected repository, including work by people. Each needs a unique lease branch and a single same-repository issue reference. Fork contributions cannot pass. This is best suited to teams controlling the whole repository.
+
+### 1. Provision the service
+
+- Use a persistent PostgreSQL database and an always-on Node.js service reachable through a public HTTPS origin. No Redis or separate queue is required. Give Relay its own database and a role allowed to create the tables and indexes in `server/schema.sql`. Back up the database before upgrades. Start one instance for initial schema creation.
+- Copy `.env.example` to `.env` locally or set those variables in your host's secret settings. Set `MODE=live`, the exact HTTPS origin with no trailing slash, `DATABASE_URL` with verified TLS, and `PROXY_HOPS` to the number of trusted reverse proxies. Leave that variable unset for direct connections. Restrict direct network access behind a proxy.
+- Configure an HTTPS chat completions endpoint with JSON object output. Set `MODEL_URL` to the full endpoint and set `MODEL_NAME` and `MODEL_KEY`. The model must have enough space for all open changes and a response. A smaller `MAX_CONTEXT_BYTES` lowers the input ceiling. It counts bytes, not tokens.
+- Review your model provider’s retention policy. **Open diffs, PR titles, descriptions and issue text leave Relay for the configured model endpoint.** Use a provider approved for your code. Restrict outbound traffic to the configured service and GitHub. Do not commit secrets.
+- Build with `npm ci && npm run build` and run `npm start`, or build the included Dockerfile with `docker build -t relay .` and use runtime secrets. Set `PORT` to the host’s assigned port. Check `GET /healthz` for database connectivity. The production container refuses demo mode.
+- Set provider-side quotas and alerts. `DAILY_MODEL_CALLS` defaults to 100 requests per repository per UTC day and includes failed attempts. It is a call ceiling, not a dollar cap. Workers share that counter. Unchanged reviews can reuse cached results for up to 30 days.
+
+### 2. Register the GitHub App
+
+Follow [GitHub's registration guide](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app).
+
+| Setting | Value |
+| --- | --- |
+| Homepage | Your HTTPS origin |
+| Callback URL | `https://YOUR-HOST/auth/callback` |
+| Webhook URL | `https://YOUR-HOST/webhooks/github` |
+| Webhook secret | Generate at least 32 random bytes and use the same value in `GH_WEBHOOK_SECRET` |
+| Repository permissions | Read metadata, contents, issues and pull requests. Read and write checks. |
+| Events | Pull request, Issues, Push, Check run and Merge group. Relay also handles installation and repository removal events. |
+| Environment | `GH_APP_ID` numeric App ID, `GH_APP_SLUG`, `GH_CLIENT_ID`, `GH_CLIENT_SECRET` and `GH_PRIVATE_KEY` including the PEM header and footer |
+
+The private key can contain real newlines or escaped `\n` sequences. Install the app on selected repositories. Sign in with GitHub as an administrator and connect the intended repository. Relay lists non-archived repositories where the GitHub user token reports admin permission. The session expires after 15 minutes. Sign in again after changing installations. No user OAuth access token is stored.
+
+### 3. Connect workers
+
+Use **Agents → Add agent** once per independent worker. Supply the key through a secret manager. Follow [AGENTS-GUIDE.md](AGENTS-GUIDE.md) for the CLI, MCP and HTTP contract. Keep agents on isolated branches or separate worktrees. For a real pre-write stop, have the runner require a successful reservation and check status before editing. The API cannot prevent a program that ignores it from writing local files.
+
+A release frees the paths. Relay remembers a revision first observed during a valid lease, even if review finishes after expiration. Every new head SHA needs a valid reservation for that branch. An expired but unreleased lease can be renewed subject to collision checks. A released lease is final. Revoking an agent invalidates its key and triggers fresh verification. Branch naming identifies the assignment, not the human or bot that pushed. Restrict push access to trusted workers.
+
+### 4. Require the check
+
+Open one small PR from the returned branch with `Fixes #123` in its description. Wait for **Relay / verification**. Under **Settings** download the disabled ruleset, import it in GitHub, inspect the target and required checks, add your existing CI requirements and activate it. Keep bypass privileges limited. The template ties the check to the App ID. Verify using **Check active rules**. This inspects the first 100 active branch rules. It cannot certify bypass policies or classic protections.
+
+[GitHub's ruleset guide](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository) describes importing rules. [The rules API](https://docs.github.com/en/rest/repos/rules) documents integration IDs. GitHub plan restrictions apply.
+
+If [GitHub Merge Queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue) is available, use one PR per group and build concurrency one. Ensure Actions workflows run for `merge_group` as well as `pull_request`. Configure strict up-to-date checks according to your queue policy. Relay checks that the queued patch matches exactly one verified open PR against the same base. Unmatched, combined or truncated groups fail. Without queue access, require checks, reviews and an up-to-date branch, then merge sequentially through GitHub. Relay has no merge permission.
+
+## Operational behavior
+
+- A row lock on the repository serializes lease mutations for that repository. The clock and expiration checks run in PostgreSQL. Locks for different repositories are independent. Scope comparison checks issue number, normalized path boundaries, both sides of renames and operator-confirmed file links. Case-folding is conservative for collisions and exact for scope verification.
+- Webhooks require the [raw-body HMAC](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries). Delivery IDs and jobs commit together. Repeated PR events update a single pending repository job. Merge groups have separate SHA keys. Workers use `FOR UPDATE SKIP LOCKED`, expiring ownership, revision guards, backoff, and a final open-head check. Reconciliation revisits stale repositories after roughly 30 minutes. Worker output events do not trigger another review.
+- The worker fetches all open PRs, issues and paginated changed files. It checks the exact branch, same-repo issue, renamed paths and diff completeness before semantic review. The model must return a verdict for every other PR. An uncertain answer, missing peer, model outage, unsupported patch or oversized batch cannot receive a new pass. One-sided conflicts can also block the other PR. GitHub Actions remains responsible for executable tests, lint and security checks.
+- Checks run on the head SHA via [the Checks API](https://docs.github.com/en/rest/checks/runs). GitHub and the database cannot commit atomically. There is a window where a previous green result can remain visible while a related issue or peer changes, especially during a webhook or API outage. Use a queue and human approval for high-impact changes. Relay never executes repository code.
+- An individual PR changing over 500 files, incomplete patches, binaries without textual diffs or aggregate input above the configured bound can block the whole review set. Queue comparisons require fewer than 300 changed files. Pagination stops at 30 full pages. Split large changes. In a continuously changing repository, repeated invalidation can delay final checks.
+- The queue reduces redundant work but comparing all pairs can consume quadratic model input. With N managed PRs, a full changed batch typically needs about 3N reads, 2N check writes, list calls, pagination and installation authentication, plus up to N model requests. Compare this to [GitHub's installation rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) and your model budget. Start with one replica, two workers and six database connections. Limit aggregate pools to the database quota. Processes back off when idle but still poll. A sleeping host or database can delay checks or incur wake-up costs.
+- The dashboard polls every eight seconds. System status shows pending jobs and usage. Use **Recheck all** after fixing an outage. It republishes reviews and reuses identical valid model results. HTTP rate limiting is per process. Set shared edge throttles and webhook body limits for public multi-replica traffic.
+- Events, delivery receipts, daily usage and cached reports have roughly 30-day retention. Expired leases retained by open PRs remain until those PRs close. Open PR summaries, rule decisions and repository records persist. Uninstalling disables access and revokes keys. It does not erase all records. Use a documented backup and deletion policy before customer onboarding.
+
+## Verification and go-live checklist
+
+Run `npm test`, `npm run build` and `npm run test:browser`. The browser suite expects Google Chrome. CI also runs the core suite against a fresh local PostgreSQL 17 database named `relay_ci` via `RELAY_TEST_DB`. The load test `node tests/burst.mjs` requires the same disposable database and creates synthetic records.
+
+Before using a production repository, test installation, removal, permission changes, key revocation, overlapping requests, a scope violation, a cross-file duplicate, a fix that satisfies the issue, a force-push during verification, a provider timeout and the real merge queue. Confirm an attempted merge with failed checks is blocked. Calibrate false positives on historical PRs. The included automated suite uses simulated GitHub and model responses. Real customer installs, live model quality, hosted throughput, container deployment and billing have not been validated.
+
+## Project layout
+
+| Location | Responsibility |
+| --- | --- |
+| `src/` | React UI, responsive agent map and conflict decisions |
+| `server/leases.js` and `server/conflicts.js` | Claim protocol, linked scopes and repeat-failure controls |
+| `server/github.js` and `server/protection.js` | Installation tokens, webhooks and rulesets |
+| `server/worker.js` and `server/verify.js` | Durable job processing, scope checks, semantic audit and queue verification |
+| `server/db.js` and `server/schema.sql` | PostgreSQL and embedded demo persistence |
+| `bin/relay.js` | Dependency-free Node CLI and MCP stdio adapter |
+| `tests/` | API, concurrency, workflow, browser and load tests |
+
+UI assets use Inter and JetBrains Mono through Fontsource, Lucide icons and product marks from [Lobe Icons](https://github.com/lobehub/lobe-icons). Product names and logos belong to their respective owners.

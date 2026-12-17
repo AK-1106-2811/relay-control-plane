@@ -1,0 +1,260 @@
+import express from 'express'
+import { decide, resume, removeRule, instructions } from './conflicts.js'
+import helmet from 'helmet'
+import cookieParser from 'cookie-parser'
+import { rateLimit } from 'express-rate-limit'
+import { z } from 'zod'
+import { resolve } from 'node:path'
+import { token, hash, fail, enqueue, lock, log } from './db.js'
+import { addAgent, reserve, release, snapshot, revoke, duration } from './leases.js'
+import { signature, signIn, register, ingest, appClient } from './github.js'
+import { template, inspect } from './protection.js'
+
+export function application(db, demo, receive = ingest) {
+  const app = express()
+  const env = process.env
+  const origin = demo ? 'http://127.0.0.1:' + (env.PORT || 4310) : env.ORIGIN
+  const cookie = { httpOnly: true, secure: !demo, sameSite: 'lax', path: '/' }
+  if (env.PROXY_HOPS) app.set('trust proxy', Number(env.PROXY_HOPS))
+  app.use(
+    helmet({
+      strictTransportSecurity: demo ? false : undefined,
+      contentSecurityPolicy: {
+        directives: {
+          'upgrade-insecure-requests': demo ? null : [],
+          'img-src': ["'self'", 'data:'],
+          'frame-ancestors': ["'none'"],
+        },
+      },
+    }),
+  )
+  app.get('/healthz', async (req, res) => {
+    await db.one('select 1')
+    res.json({ ok: true })
+  })
+  if (!demo)
+    app.post(
+      '/webhooks/github',
+      express.raw({ type: 'application/json', limit: '25mb', inflate: false }),
+      async (req, res) => {
+        if (
+          !Buffer.isBuffer(req.body) ||
+          !signature(req.body, req.get('x-hub-signature-256'), env.GH_WEBHOOK_SECRET)
+        )
+          fail(401, 'Invalid signature')
+        const result = await db.tx((t) =>
+          receive(t, req.get('x-github-event'), req.get('x-github-delivery'), JSON.parse(req.body)),
+        )
+        res.status(202).json({ result })
+      },
+    )
+  app.use(
+    ['/api', '/auth', '/v1'],
+    rateLimit({
+      windowMs: 60000,
+      limit: 300,
+      standardHeaders: true,
+      legacyHeaders: false,
+      message: { error: 'Too many requests. Retry shortly.' },
+    }),
+  )
+  app.use(express.json({ limit: '64kb' }), cookieParser())
+  app.use(['/api', '/auth', '/v1'], (req, res, next) => {
+    res.set('Cache-Control', 'no-store')
+    if (demo && !['localhost', '127.0.0.1', '[::1]'].includes(req.hostname)) fail(403, 'Loopback only')
+    if (req.method !== 'GET') {
+      const valid = demo
+        ? /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(req.get('origin') || '')
+        : req.get('origin') === origin
+      if ((req.get('origin') && !valid) || !req.is('application/json'))
+        fail(403, 'Send same-origin JSON')
+      if (!req.body || typeof req.body !== 'object') fail(400, 'Expected JSON object')
+    }
+    next()
+  })
+  app.get('/auth/github', (req, res) => {
+    if (demo) return res.redirect('/')
+    const state = token()
+    res.cookie('state', state, { ...cookie, maxAge: 600000 })
+    res.redirect(
+      'https://github.com/login/oauth/authorize?' +
+        new URLSearchParams({
+          client_id: env.GH_CLIENT_ID,
+          redirect_uri: origin + '/auth/callback',
+          state,
+        }),
+    )
+  })
+  app.get('/auth/callback', async (req, res) => {
+    if (
+      demo ||
+      !req.query.state ||
+      req.query.state !== req.cookies.state ||
+      typeof req.query.code !== 'string'
+    )
+      fail(403, 'Invalid sign-in state')
+    res.clearCookie('state', cookie)
+    const user = await signIn(req.query.code)
+    if (env.PRACTICE_BRANCH && env.RELAY_REPO_ID && env.RELAY_OWNER_ID) {
+      user.practice = env.PRACTICE_BRANCH
+      user.hosted = true
+      const r = user.repos.find((x) => x.id === env.RELAY_REPO_ID)
+      if (r)
+        await db.tx(async (t) => {
+          await register(t, r)
+          await enqueue(t, r.id)
+        })
+    }
+    const sid = token()
+    await db.all("insert into sessions values($1,$2,now()+interval '15 minutes')", [
+      hash(sid),
+      JSON.stringify(user),
+    ])
+    res.cookie('sid', sid, { ...cookie, maxAge: 900000 }).redirect('/')
+  })
+  app.use('/api', async (req, res, next) => {
+    const profile = demo
+      ? { login: 'Alex Morgan', repos: [{ name: 'acme / storefront', id: 'demo' }] }
+      : (
+          await db.one('select profile from sessions where id=$1 and expires>now()', [
+            hash(req.cookies.sid || ''),
+          ])
+        )?.profile
+    if (!profile) fail(401, 'Sign in to continue')
+    req.user = profile
+    next()
+  })
+  app.get('/api/me', async (req, res) => {
+    const ids = req.user.repos.map((r) => r.id)
+    const connected = (
+      await db.all('select id from repos where id=any($1::text[]) and not disabled', [ids])
+    ).map((r) => r.id)
+    res.json({
+      ...req.user,
+      connected,
+      demo,
+      install: demo ? null : 'https://github.com/apps/' + env.GH_APP_SLUG + '/installations/new',
+    })
+  })
+  app.post('/api/logout', async (req, res) => {
+    await db.all('delete from sessions where id=$1', [hash(req.cookies.sid || '')])
+    res.clearCookie('sid', cookie).json({ ok: true })
+  })
+  app.use('/api/repos/:repo', async (req, res, next) => {
+    req.repo = req.user.repos.find((r) => r.id === req.params.repo)
+    if (!req.repo) fail(403, 'Repository administration permission required')
+    if (req.path === '/connect' && req.method === 'POST' && !demo) {
+      await db.tx(async (t) => {
+        await register(t, req.repo)
+        await enqueue(t, req.repo.id)
+      })
+      return res.json({ ok: true })
+    }
+    if (!(await db.one('select id from repos where id=$1 and not disabled', [req.repo.id])))
+      fail(404, 'Connect this repository first')
+    next()
+  })
+  app.get('/api/repos/:repo', async (req, res) => res.json(await snapshot(db, req.repo.id)))
+  app.get('/api/repos/:repo/ruleset', async (req, res) => {
+    if (demo) fail(409, 'Connect GitHub first')
+    res.attachment('relay-ruleset.json').json(template(env.GH_APP_ID))
+  })
+  app.get('/api/repos/:repo/protection', async (req, res) => {
+    if (demo) fail(409, 'Connect GitHub first')
+    const r = await db.one('select * from repos where id=$1 and not disabled', [req.repo.id])
+    const call = await appClient(r)
+    try {
+      const rules = await call('/rules/branches/' + encodeURIComponent(r.branch) + '?per_page=100')
+      res.json(inspect(rules, env.GH_APP_ID))
+    } catch {
+      fail(409, 'Cannot inspect active rules. Check permissions and plan eligibility on GitHub.')
+    }
+  })
+  app.post('/api/repos/:repo/agents', async (req, res) =>
+    res.json(await db.tx((t) => addAgent(t, req.repo.id, req.body))),
+  )
+  app.post('/api/repos/:repo/agents/:id/revoke', async (req, res) => {
+    await db.tx((t) => revoke(t, req.repo.id, req.params.id))
+    res.json({ ok: true })
+  })
+  app.post('/api/repos/:repo/settings', async (req, res) => {
+    const input = z.object({ ttl: duration, paused: z.boolean() }).parse(req.body)
+    await db.tx(async (t) => {
+      await t.all('update repos set ttl=$1,paused=$2 where id=$3', [
+        input.ttl,
+        input.paused,
+        req.repo.id,
+      ])
+      await log(t, req.repo.id, 'settings', 'Lease policy updated by ' + req.user.login)
+    })
+    res.json({ ok: true })
+  })
+  app.post('/api/repos/:repo/sync', async (req, res) => {
+    if (demo) fail(409, 'GitHub checks are disabled in demo mode')
+    await db.tx(async (t) => {
+      await lock(t, req.repo.id)
+      await enqueue(t, req.repo.id, 'sync', { force: true })
+    })
+    res.json({ ok: true })
+  })
+  app.post('/api/repos/:repo/decisions', async (req, res) => {
+    await db.tx((t) => decide(t, req.repo.id, req.body, req.user.login))
+    res.json({ ok: true })
+  })
+  app.post('/api/repos/:repo/resume/:num', async (req, res) => {
+    await db.tx((t) => resume(t, req.repo.id, req.params.num, req.user.login))
+    res.json({ ok: true })
+  })
+  app.post('/api/repos/:repo/rules/:id/remove', async (req, res) => {
+    await db.tx((t) => removeRule(t, req.repo.id, req.params.id, req.user.login))
+    res.json({ ok: true })
+  })
+  app.use('/v1', async (req, res, next) => {
+    const a = await db.one(
+      `select a.id,a.repo from agents a join repos r on r.id=a.repo where secret=$1 and not revoked and not disabled`,
+      [hash((req.get('Authorization') || '').replace(/^Bearer /, ''))],
+    )
+    if (!a) fail(401, 'Invalid agent key')
+    req.owner = a.id
+    req.repo = { id: a.repo }
+    next()
+  })
+  app.get('/v1/leases', async (req, res) =>
+    res.json(
+      await db.all(
+        'select * from leases where agent=$1 and released is null and expires>clock_timestamp()',
+        [req.owner],
+      ),
+    ),
+  )
+  app.get('/v1/status', async (req, res) => res.json(await instructions(db, req.owner)))
+  for (const path of ['/api/repos/:repo/leases', '/v1/leases']) {
+    app.post([path, path + '/:id/renew'], async (req, res) => {
+      const result = await db.tx((t) => reserve(t, req.repo.id, req.body, req.owner, req.params.id))
+      res.status(result.error ? 409 : 200).json(result)
+    })
+    app.post(path + '/:id/release', async (req, res) => {
+      await db.tx((t) => release(t, req.repo.id, req.params.id, req.owner))
+      res.json({ ok: true })
+    })
+  }
+  app.use(['/api', '/auth', '/v1', '/webhooks'], (req, res) =>
+    res.status(404).json({ error: 'Unknown endpoint' }),
+  )
+  app.use(express.static(resolve('dist')))
+  app.get('/{*splat}', (req, res) => res.sendFile(resolve('dist/index.html')))
+  app.use((err, req, res, next) => {
+    if (err instanceof z.ZodError)
+      return res
+        .status(400)
+        .json({ error: err.issues.map((i) => i.path.join('.') + ' ' + i.message).join(', ') })
+    if (err.code === '23505')
+      return res.status(409).json({ error: 'That name or request already exists.' })
+    if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON' })
+    if (err.status && err.status < 500)
+      return res.status(err.status).json({ error: err.message, ...err.extra })
+    console.error('Request failed', err.code || err.http || err.name)
+    res.status(500).json({ error: 'Request failed. Check the service configuration and try again.' })
+  })
+  return app
+}

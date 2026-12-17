@@ -1,0 +1,43 @@
+# Relay product brief
+
+## Who would use this first?
+
+Start with a maintainer who runs two or more coding agents in one GitHub repository, can install an App, and controls the runners. A useful first customer has already spent time reconciling competing fixes. Someone who uses a single assistant and reviews every diff is less likely to need the coordination overhead.
+
+## What is already available?
+
+[MCP Agent Mail](https://github.com/Dicklesworthstone/mcp_agent_mail) provides identities, messaging and advisory file reservations. [Agent Coord](https://github.com/v2matosevic/agent-coord) combines local locks, duplicate-work detection and pre-edit hooks. [Jinx](https://arxiv.org/abs/2612.07624) compares agent PRs with open PRs and explains suspected duplicates. [MergeGate](https://github.com/loophalt/mergegate) offers deterministic PR triage and competing-change detection. These are useful baselines for a pilot.
+
+There is evidence that repeated attempts can consume resources even when each run exits normally. [Looper issue 324](https://github.com/nexu-io/looper/issues/324) describes a recurring fixer that failed to resolve review threads. [A second maintainer report](https://github.com/fullsend-ai/agents/issues/1959) describes a review cycle where work added to resolve a finding attracted new scope concerns. A [study of unmerged agent PRs](https://arxiv.org/abs/2601.15195) identifies duplication and misalignment among multiple causes. These sources motivate an experiment. They do not establish market size, willingness to pay or a guarantee of novelty.
+
+## Product hypothesis
+
+A team will value a maintainer’s decision more if it changes the next agent run. Relay gives that decision three effects.
+
+1. **Resolve the current collision.** Compare both revisions, identify files that exist only in the proposed paused change, and choose a lead. Unique files indicate where to look. They cannot establish that unique behavior is preserved. Check the patches and tests before closing anything.
+2. **Stop a repeated attempt.** The paused issue loses renewal rights. The worker sees a STOP instruction on the next status call. A separate control pauses after three successive distinct failing revisions in the same review category. It does not count retries of the same commit or provider outages. A job that stops itself before making another commit requires the runner’s own timeout.
+3. **Prevent recurrence.** A maintainer can link two files from the actual reviewed patches. A future claim on one blocks a concurrent claim on the other, including parent folders, even when Git sees no common paths. This is a reversible policy chosen by a person. Relay never silently expands a reservation from a model guess.
+
+The expected tradeoff is reduced repeat work at the cost of occasionally blocking independent tasks. Start with a few confirmed relationships. Remove rules when the underlying code changes. Pausing a PR does not remove it from peer comparisons. Close or revise the conflicting change on GitHub to trigger a fresh assessment.
+
+## How to judge the pilot
+
+Use one test repository and one team. Compare two similar periods with the same review policy. In the first period, record candidate conflicts and manually adjudicate them. In the second, use explicit pauses and linked-file rules. Use new task IDs to distinguish a single agent retrying many times from multiple independent tasks.
+
+| Question | Measurement |
+| --- | --- |
+| Did the gate catch real conflicts? | Review a sample of flags and unflagged pairs. Count confirmed duplicates, contradictions, false positives and misses. |
+| Did work stop after a decision? | Compare the time of the pause with the last push on that branch. Check worker logs for acknowledgement. |
+| Did a learned rule help? | Inspect each linked-path rejection and ask whether both changes could safely proceed. Retire overly broad rules. |
+| Did the team ship faster? | Compare median and tail time from first PR to accepted merge, plus human review minutes and reruns per accepted change. |
+| Is it economical? | Divide actual provider charges and hosting expenses by accepted changes. Track calls per repository and queue age. |
+
+The demo collision counter counts refused requests, including retries. It does not estimate tokens, money or hours saved. The activity export contains up to 300 recent events. For a long pilot retain GitHub and runner logs separately.
+
+## Commercial scope
+
+The implementation supports repository isolation, administrator sign-in, revocable agent keys, daily model allowances and operator configuration. A sensible pilot offer is a managed repository with a monthly review allowance and a configurable ceiling. Test demand before adding billing. There is no payment collection, customer subscription system, enterprise identity federation or contractual service level in this build.
+
+## Local validation
+
+The local burst test used PostgreSQL 17.12 on Windows, six pooled connections and 20 concurrent callers. In one run, 300 overlapping reservations took 886 ms in total with a 134 ms p95. Exactly one succeeded. A separate 300-event burst took 297 ms with a 31 ms p95 and left one pending repository synchronization. The benchmark invokes transaction handlers directly. It excludes HTTP, GitHub, model inference, network latency and hosting limits. Reproduce with `tests/burst.mjs`. Use these as smoke-test results, not a production capacity estimate.

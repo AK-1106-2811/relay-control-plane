@@ -1,0 +1,55 @@
+# Connecting agents
+
+Install Node.js 24 on the worker. The adapter in `bin/relay.js` has no package dependencies. Set `RELAY_URL` to the service origin and `RELAY_TOKEN` to a unique agent key. The local default is `http://127.0.0.1:4310`. Never put keys in a prompt or repository.
+
+## Command line
+
+```sh
+node bin/relay.js reserve 42 src/cart/ tests/cart.test.ts
+node bin/relay.js status
+node bin/relay.js list
+node bin/relay.js renew LEASE_UUID 60
+node bin/relay.js release LEASE_UUID
+```
+
+The reserve command prints the UUID, branch and expiration. Create the returned branch from an up-to-date base after acquisition. Use the exact closing reference in the PR body. Set `RELAY_REQUEST_KEY` to a stable per-attempt identifier when retrying a lost reservation response. Change that identifier when starting a new assignment. Exit code 3 means collision, 1 means failure.
+
+## MCP
+
+Configure your client to run the local script over [MCP stdio](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports). Supply the two environment variables through your client’s secret store or inherited environment.
+
+```json
+{
+  "mcpServers": {
+    "relay": {
+      "command": "node",
+      "args": ["/absolute/path/to/relay/bin/relay.js", "mcp"]
+    }
+  }
+}
+```
+
+The adapter supports the 2025-06-18 protocol and [tool calls](https://modelcontextprotocol.io/specification/2025-06-18/server/tools). It exposes `relay_reserve`, `relay_list`, `relay_status`, `relay_renew` and `relay_release`. The server reads newline-delimited JSON-RPC on stdin and returns responses on stdout.
+
+## Runner policy
+
+Include the following behavior in your agent harness. For enforced workflow boundaries use runner-level checks around the steps. A prompt alone cannot enforce a lease.
+
+1. Call `relay_reserve` before creating a branch or writing. Pass a positive integer issue number and an array of relative paths. End directories with `/`. Do not use globs. A conflict is a stop signal. Wait until the indicated expiration with jitter or take another assignment.
+2. Before each edit, push or retry, call `relay_status` and match the lease UUID. Missing, expired, paused or unreachable status means stop. Enforce the returned path scope in the runner. Schedule renewals well before expiry. Use a separate worktree per worker.
+3. `WORK` allows scoped edits. `REVIEW_FEEDBACK` allows a new attempt after reading the failed check. `COORDINATE` means a peer change needs a maintainer decision. `WAIT` and `WAIT_FOR_MERGE` mean no more changes. `STOP` requires maintainer intervention. `RENEW_OR_RESERVE` requires a successful new lease or renewal first. Check the actual expiration independently of these instructions.
+4. Push the exact branch and include `Fixes #42` for issue 42. Keep the reservation active until the revision appears in Relay. Release it when work is complete or let the close webhook release it. Do not create an endless self-repair loop.
+
+## HTTP contract
+
+Send `Authorization: Bearer AGENT_KEY`. POST requests require `Content-Type: application/json`. The key fixes the repository and worker identity. No repository identifier is accepted from the caller.
+
+| Request | Payload or result |
+| --- | --- |
+| `POST /v1/leases` | `{"issue":42,"paths":["src/cart/"],"ttl":60,"requestKey":"cart-42-v1"}` |
+| `GET /v1/leases` | Active leases belonging to this agent |
+| `GET /v1/status` | Instructions for active leases and linked open work |
+| `POST /v1/leases/UUID/renew` | `{"ttl":60}` extends to at least 60 minutes from now |
+| `POST /v1/leases/UUID/release` | `{}` relinquishes ownership |
+
+`409` identifies conflicting work or a used request key. `423` signals a pause. `401` or `403` requires checking credentials. Retry `429` or transient server failures with bounded exponential backoff. Never begin writing without a successful grant. The CLI and MCP adapter do not run a background heartbeat. The parent runner owns renewal and cancellation.

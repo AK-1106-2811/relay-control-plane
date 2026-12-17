@@ -1,0 +1,57 @@
+CREATE TABLE IF NOT EXISTS repos (
+ id text primary key, name text not null, installation text, branch text default 'main',
+ ttl int default 60, paused boolean default false, disabled boolean default false,
+ version bigint default 0, synced timestamptz, created timestamptz default now()
+);
+CREATE TABLE IF NOT EXISTS agents (
+ id uuid primary key, repo text references repos on delete cascade, name text not null,
+ secret text unique, revoked boolean default false, seen timestamptz default now(),
+ unique(repo,name), unique(repo,id)
+);
+CREATE TABLE IF NOT EXISTS leases (
+ id uuid primary key, repo text references repos on delete cascade, agent uuid,
+ issue integer not null, paths text[] not null, branch text not null,
+ created timestamptz default clock_timestamp(), expires timestamptz not null, released timestamptz,
+ request_key text, foreign key(repo,agent) references agents(repo,id),
+ unique(repo,branch),unique(repo,agent,request_key)
+);
+CREATE INDEX IF NOT EXISTS current_leases ON leases(repo,expires) WHERE released is null;
+CREATE TABLE IF NOT EXISTS pulls (
+ repo text references repos on delete cascade, num int, sha text, title text, branch text,
+ issue int, agent text, status text, detail jsonb, updated timestamptz default now(), primary key(repo,num)
+);
+CREATE TABLE IF NOT EXISTS events (
+ id bigserial primary key, repo text references repos on delete cascade, kind text,
+ message text, at timestamptz default clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS event_time ON events(repo,at desc);
+CREATE TABLE IF NOT EXISTS deliveries (id text primary key, at timestamptz default now());
+CREATE TABLE IF NOT EXISTS jobs (
+ repo text references repos on delete cascade, target text, payload jsonb, revision bigint default 1,
+ due timestamptz default now(), owner uuid, until_time timestamptz, attempts int default 0,
+ error text, primary key(repo,target)
+);
+CREATE INDEX IF NOT EXISTS due_jobs ON jobs(due);
+CREATE TABLE IF NOT EXISTS reviews (
+ repo text references repos on delete cascade, digest text, result jsonb, at timestamptz default now(), primary key(repo,digest)
+);
+CREATE TABLE IF NOT EXISTS usage_daily (
+ repo text references repos on delete cascade, day date, calls int not null, primary key(repo,day)
+);
+CREATE TABLE IF NOT EXISTS sessions (
+ id text primary key, profile jsonb, expires timestamptz not null
+);
+
+CREATE TABLE IF NOT EXISTS rules (
+ id uuid primary key, repo text references repos on delete cascade,
+ first_path text not null, second_path text not null, origin text not null,
+ created timestamptz default now(), unique(repo,first_path,second_path)
+);
+CREATE TABLE IF NOT EXISTS holds (
+ repo text references repos on delete cascade, num int, branch text, issue int,
+ reason text, keep int, created timestamptz default now(), primary key(repo,num)
+);
+CREATE TABLE IF NOT EXISTS strikes (
+ repo text references repos on delete cascade, num int, sha text, status text, count int,
+ primary key(repo,num)
+);
