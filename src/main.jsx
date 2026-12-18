@@ -68,6 +68,7 @@ const colors = {
   Overlap: 'orange',
   Blocked: 'red',
   'Spec drift': 'red',
+  'Needs review': 'orange',
   Error: 'red',
 }
 const blocked = (p) => !['Verified', 'Verifying'].includes(p.status)
@@ -1245,6 +1246,12 @@ function Content({ type, item }) {
           <CopyBox value={p.branch} />
           <h3>Verification report</h3>
           <p>{p.detail.reason}</p>
+          {p.detail.reused > 0 && (
+            <p>
+              Reused {p.detail.reused} unchanged {p.detail.reused === 1 ? 'comparison' : 'comparisons'}{' '}
+              from earlier reviews.
+            </p>
+          )}
           {p.detail.conflicts?.length > 0 && (
             <Button primary onClick={() => go('Conflicts')}>
               Compare competing fixes <ArrowRight />

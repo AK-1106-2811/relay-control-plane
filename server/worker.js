@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { recordReview } from './conflicts.js'
 import { log, hash, enqueue } from './db.js'
 import { appClient, pages } from './github.js'
-import { preflight, complete, audit, context, fingerprint } from './verify.js'
+import { preflight, fingerprint } from './verify.js'
+import { loadPatch, prepare, plan, review } from './review.js'
 
 import { checkName as name } from './protection.js'
 const title = {
@@ -10,6 +11,7 @@ const title = {
   Overlap: 'Semantic overlap',
   'Spec drift': 'Issue requirements incomplete',
   Blocked: 'Review blocked',
+  'Needs review': 'Manual review needed',
   Error: 'Verifier unavailable',
   Verifying: 'Checking changes',
 }
@@ -107,6 +109,7 @@ async function persist(db, r, x, status, detail) {
 const same = (a, b) =>
   a.head.sha === b.head.sha &&
   a.base.sha === b.base.sha &&
+  a.base.ref === b.base.ref &&
   a.head.ref === b.head.ref &&
   a.title === b.title &&
   a.body === b.body &&
@@ -116,7 +119,6 @@ async function load(db, repo, call, j) {
   const prior = await db.all('select * from pulls where repo=$1', [repo.id])
   const holds = await db.all('select * from holds where repo=$1', [repo.id])
   const all = []
-  let bytes = 0
   for (const item of open) {
     await guard(db, j, repo)
     const pr = await call('/pulls/' + item.number)
@@ -138,21 +140,18 @@ async function load(db, repo, call, j) {
         if (e.http !== 404) throw e
       }
     }
-    const limit = Number(process.env.MAX_CONTEXT_BYTES || 160000)
-    const files =
-      pr.changed_files > 500 || bytes > limit ? [] : await pages(call, '/pulls/' + pr.number + '/files')
-    bytes += Buffer.byteLength(JSON.stringify(files.map((f) => f.patch)))
-    if (bytes > limit) files.length = 0
-    all.push({
-      pr,
-      lease,
-      authorized,
-      issue,
-      old,
-      files,
-      hold: holds.find((h) => h.num === pr.number),
-      complete: complete(files, pr.changed_files),
-    })
+    const patch = await loadPatch(call, pr, () => guard(db, j, repo))
+    all.push(
+      prepare({
+        pr,
+        lease,
+        authorized,
+        issue,
+        old,
+        ...patch,
+        hold: holds.find((h) => h.num === pr.number),
+      }),
+    )
   }
   return all
 }
@@ -161,12 +160,23 @@ async function assertHeads(call, all) {
   if (latest.length !== all.length || all.some((x, i) => !same(x.pr, latest[i])))
     throw Object.assign(new Error('PR set changed'), { stale: true })
 }
+function scopeFor(x, all) {
+  return plan(
+    x,
+    all.filter((peer) => peer !== x),
+  )
+}
+function assessment(x, all) {
+  const block = preflight(x, all)
+  const scope = scopeFor(x, all)
+  return { block, scope, digest: fingerprint([block, x.lease?.id, scope.digest]) }
+}
+
 export async function sync(db, j, repo, call, model) {
   const all = await load(db, repo, call, j)
   const changed = []
   for (const x of all) {
-    const block = preflight(x, all)
-    const digest = fingerprint([block, x.pr.head.sha, x.pr.base.sha, x.lease?.id, context(x, all)])
+    const { block, scope, digest } = assessment(x, all)
     if (
       x.old?.detail.digest === digest &&
       !['Verifying', 'Error'].includes(x.old.status) &&
@@ -184,7 +194,7 @@ export async function sync(db, j, repo, call, model) {
       proof: x.authorized ? x.lease.id : null,
       files: x.files.map((f) => f.filename),
       issueTitle: x.issue?.title,
-      peers: all.length - 1,
+      peers: scope.peers.length,
       reason: 'Comparing this revision with the issue and open pull requests.',
     }
     changed.push({ x, block, detail })
@@ -197,8 +207,8 @@ export async function sync(db, j, repo, call, model) {
     let verdict
     try {
       verdict = block
-        ? { status: 'Blocked', reason: block }
-        : await audit(db, repo.id, context(x, all), model)
+        ? { status: block === x.problem ? 'Needs review' : 'Blocked', reason: block }
+        : await review(db, repo.id, scopeFor(x, all), model, () => guard(db, j, repo))
     } catch (e) {
       error = e
       verdict = {
@@ -208,19 +218,22 @@ export async function sync(db, j, repo, call, model) {
     }
     Object.assign(detail, verdict)
   }
+  const pending = new Map(changed.map((c) => [c.x, c]))
+  const byNumber = new Map(all.map((x) => [x.pr.number, x]))
   // A conflict found in either direction must prevent the other side from passing.
   for (const x of all) {
-    const current = changed.find((c) => c.x === x)
+    const current = pending.get(x)
     const report = current?.detail || x.old?.detail
     for (const conflict of report?.conflicts || []) {
-      const peer = all.find((y) => y.pr.number === conflict.number)
+      const peer = byNumber.get(conflict.number)
       if (!peer) continue
-      let other = changed.find((c) => c.x === peer)
+      let other = pending.get(peer)
       if (!other && peer.old?.status === 'Verified') {
         await guard(db, j, repo)
         const check = await start(call, peer.pr.head.sha)
         other = { x: peer, detail: { ...peer.old.detail, check: check.id } }
         changed.push(other)
+        pending.set(peer, other)
       }
       if (other?.detail.status === 'Verified')
         Object.assign(other.detail, {
@@ -280,11 +293,15 @@ export async function group(db, j, repo, call, model) {
   }
   if (candidates.length === 1) {
     const x = candidates[0]
-    const block = preflight(x, all)
+    const { block, scope, digest } = assessment(x, all)
     if (block) verdict.reason = block
-    else if (x.old?.sha === x.pr.head.sha && x.old.status === 'Verified')
-      verdict = await audit(db, repo.id, context(x, all), model)
-    else verdict.reason = 'The current PR revision has no passing Relay check.'
+    else if (
+      x.old?.sha === x.pr.head.sha &&
+      x.old.status === 'Verified' &&
+      x.old.detail.digest === digest
+    )
+      verdict = await review(db, repo.id, scope, model, () => guard(db, j, repo))
+    else verdict.reason = 'The current change and its peers need an up-to-date passing Relay check.'
   }
   await assertHeads(call, all)
   await guard(db, j, repo)
