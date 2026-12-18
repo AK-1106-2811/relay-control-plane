@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Relay · The login conflict</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#192038;--muted:#59647a;--line:#dfe4ed;--accent:#5546dc;--soft:#f0edff;--good:#087455;--bad:#b33145;--red:#fff0f1;--green:#e1f8ef}
+body{margin:0;background:#f6f7fb;color:var(--ink);font:15px/1.45 "Segoe UI",Arial,sans-serif}
+main,header>div{width:min(1080px,92%);margin:auto}
+header{background:white;border-bottom:1px solid var(--line)}
+.row,header>div,button,.badge,.symbol,.tag{display:flex;align-items:center;gap:10px}
+header>div{height:66px}
+header strong{font-size:22px;letter-spacing:-1px}
+header span{color:var(--muted);border-left:1px solid var(--line);padding-left:16px;margin-left:6px}
+button{font:inherit;font-weight:600;font-size:14px;border:1px solid var(--line);background:white;border-radius:10px;padding:11px 15px;justify-content:center;color:var(--ink);cursor:pointer;transition:background .15s,border-color .15s}
+button:hover{background:#f6f5ff;border-color:#aea6fa}
+button:focus-visible,summary:focus-visible{outline:3px solid #8d81ff;outline-offset:3px}
+svg{flex:none}
+.reset{margin-left:auto;border:0;color:var(--muted)}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(28px,3.7vw,41px);letter-spacing:-.045em;line-height:1.16;margin:26px 0 8px}
+h2{font-size:23px;letter-spacing:-.6px;line-height:1.22}
+p{color:var(--muted)}
+.intro{font-size:16px}
+nav{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:22px 0 16px}
+nav button{padding:14px;justify-content:flex-start;text-align:left;line-height:1.35;font-size:15px}
+nav small{display:block;color:var(--muted);font-weight:400;margin-top:3px}
+nav b,.symbol{display:grid;place-items:center;background:#eef1f8;color:#58627b;border-radius:10px;width:34px;height:34px;flex:none}
+nav [aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);color:var(--accent);background:#f5f4ff}
+nav [aria-pressed=true] b,.primary{color:white;background:var(--accent);border-color:var(--accent)}
+.primary:hover{background:#4334c5;border-color:#4334c5}
+.panel{background:white;border-radius:18px;border:1px solid var(--line);box-shadow:0 5px 16px #22255806;overflow:hidden}
+.grid{display:grid;grid-template-columns:46% 54%}
+.preview{background-color:#edeafe;background-image:radial-gradient(#b7afeb80 1px,transparent 1px);background-size:17px 17px;border-right:1px solid var(--line);display:grid;place-content:center;justify-items:center;gap:14px;padding:22px}
+.label,.label2{text-transform:uppercase;letter-spacing:1.6px;font-weight:700;font-size:11px;color:#605592}
+.label2{color:var(--muted);letter-spacing:1.2px}
+.app{width:min(338px,100%);background:white;box-shadow:0 14px 35px #41357c15,0 1px 3px #41357c15;padding:26px;border-radius:18px;text-align:center;display:flex;flex-direction:column;justify-content:center;align-items:center;min-height:290px}
+.app h2{margin:12px 0 6px}
+.app p{font-size:14px;min-height:42px}
+.app button{width:100%;margin-top:18px}
+.app .symbol{height:50px;width:50px;border-radius:16px}
+.account{font-weight:600;font-size:14px;margin-top:14px;padding:8px 12px;background:#f6f7fb;border-radius:10px}
+.account b{color:#6048c7;background:#e7e1ff;border-radius:50%;padding:4px 6px;font-size:11px}
+.note{font-size:13px;color:#514b74;text-align:center}
+.inspector{padding:26px 30px}
+.inspector h2{margin:6px 0}
+.inspector p{font-size:14px}
+.tag,.badge{font-size:13px;font-weight:650;padding:5px 10px;border-radius:8px;gap:6px;width:fit-content}
+.tag{background:var(--soft);color:var(--accent)}
+.good{background:var(--green);color:var(--good)}
+.bad{background:var(--red);color:var(--bad)}
+.flow{margin:20px 0 16px;display:grid;gap:18px}
+.flow>.row{position:relative;gap:13px}
+.flow>.row+.row:before{content:"";position:absolute;height:18px;top:-18px;left:19px;border-left:2px dotted #cdd3e3}
+.flow .symbol{height:40px;width:40px}
+.flow span{color:var(--muted);display:block;font-size:13px}
+.flow strong{font-size:15px}
+.flow .badge{margin-left:auto}
+.verdict{display:flex;gap:12px;padding:14px 16px;border-radius:12px;align-items:flex-start;font-size:14px}
+.verdict strong{font-size:15px;display:block;margin-bottom:3px}
+.verdict svg{margin-top:2px}
+.foot{border-top:1px solid var(--line);padding:16px 22px;justify-content:space-between;flex-wrap:wrap}
+.foot .row{gap:8px;flex-wrap:wrap}
+.foot button{margin-left:auto}
+details{margin-top:16px;padding:15px 20px;border-radius:12px;background:white;border:1px solid var(--line)}
+summary{cursor:pointer;font-weight:600;font-size:14px}
+table{border-collapse:collapse;text-align:left;font-size:14px;width:100%;margin:12px 0}
+th,td{border-bottom:1px solid var(--line);padding:9px 6px;overflow-wrap:anywhere}
+td:last-child{font-family:Consolas,monospace}
+details p,footer{font-size:13px;line-height:1.6;color:var(--muted)}
+footer{text-align:center;padding:17px 0 25px}
+.choices{display:grid;gap:12px;margin-top:17px}
+.choices button{text-align:left;justify-content:flex-start;font-size:15px;padding:15px;width:100%}
+.choices small{font-size:13px;font-weight:400;display:block;color:var(--muted);margin-top:3px}
+.choices svg{color:var(--accent)}
+button:disabled{cursor:default;opacity:.65}
+@media(max-width:870px){nav{grid-template-columns:1fr 1fr}.grid{grid-template-columns:44% 56%}.inspector,.preview{padding:18px}.app{padding:18px}.flow .badge{display:none}}
+@media(max-width:680px){.grid{grid-template-columns:1fr}.preview{border-right:0;border-bottom:1px solid var(--line);padding:15px;gap:10px}.inspector{padding:21px}.intro{font-size:14px}header>div{height:55px}header span{font-size:13px;padding-left:9px;margin:0}h1{margin-top:18px}.app{min-height:240px;padding:17px 21px}.app h2{margin:9px 0 4px}.app p{min-height:0}.app .symbol{height:40px;width:40px;border-radius:12px}.app button,.account{margin-top:12px}nav{margin:14px 0 12px;gap:7px}nav button{font-size:13px;padding:10px 6px;gap:7px}nav small{display:none}nav b{width:25px;height:25px;border-radius:7px}.foot{padding:14px}.foot button{width:100%}.foot .row{justify-content:center;width:100%}.badge{font-size:12px}.note{font-size:12px}table{font-size:12px;table-layout:fixed}td:last-child{font-size:11px}details{padding:14px}.reset{padding:8px 3px}.flow{gap:12px}.flow>.row+.row:before{height:12px;top:-12px}}
+@media(max-width:370px){header span{display:none}.foot .badge{padding:4px}.inspector{padding:15px}.app{padding:16px 12px}.preview{padding:12px}.flow strong{font-size:14px}}
+</style></head>
+<body><header><div><svg width="32" height="32" viewBox="0 0 36 36"><rect width="36" height="36" rx="11" fill="#6155f5"/><path d="M7 22 16 9h7l-9 13zm6 5 9-13h7l-9 13z" fill="white"/></svg><strong>Relay</strong><span>Interactive lab</span><button class="reset" id="reset">↺ &nbsp; Start over</button></div></header>
+<main>
+<h1>Can both login changes work together?</h1>
+<p class="intro">Try signing in as Maya with each proposal. Then combine them and see what breaks.</p>
+<nav aria-label="Test versions"></nav>
+<section class="panel" aria-label="Login experiment">
+<div class="grid">
+<section class="preview"><div class="label">What Maya sees</div>
+<div class="app" aria-live="polite" id="screen"></div>
+<div class="note">Practice account · No credentials or emails needed</div>
+</section>
+<section class="inspector" aria-live="polite" id="report"></section>
+</div>
+<div class="foot row"><div class="row" id="badges"></div><button id="next" class="primary"></button></div>
+</section>
+<details><summary>See the recorded Relay checks and agent instructions</summary>
+<table><thead><tr><th>Proposal</th><th>Relay</th><th>Check</th><th>Agent instruction</th></tr></thead><tbody></tbody></table>
+<p id="proof"></p><p>These results came from a local Git test with Relay’s real lease and review code, simulated GitHub responses and a rule written for this example. The browser replays those results and compares the login methods locally. No real account, GitHub PR or deployment changes when you click.</p></details>
+<footer>Offline exercise · The hosted Git lesson pilot does not run this login test.</footer>
+</main>
+<script src="./login-lab.js"></script></body></html>

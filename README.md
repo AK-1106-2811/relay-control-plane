@@ -14,6 +14,19 @@ npm start
 
 Open [the local dashboard](http://127.0.0.1:4310). The default server binds to loopback. Sample PRs, timestamps, charts and verifier results are seeded. Actions such as reserving work, pausing a PR, issuing keys, enforcing linked paths and exporting events use the real API. The demo database lives in memory and resets on restart unless you set `DEMO_DIR` to a writable directory. Never expose the demo through a tunnel.
 
+### Try the login conflict
+
+Open **Conflicts → Try a login conflict** or double-click `Relay-login-lab.html` in the downloaded source. Try each login, combine the two and choose which proposal to keep. The lab replays recorded checks and compares the selected login method against the allowed methods in your browser. The account is fictitious.
+
+To regenerate the recordings locally, use Git 2.38+ and Node.js 24 after installing dependencies.
+
+```sh
+node tests/login-lab.mjs --offline
+node tests/login-browser.mjs
+```
+
+The generator uses temporary Git branches, an in-memory database, Relay's real lease and review worker, a simulated GitHub API and a deterministic rule specific to these two files. It tests the clean merge, the contradiction, both pause decisions and rechecks with the competing change absent. It never reads or changes your GitHub repositories. The second command runs Chrome. Rebuild the dashboard after regenerating the public files.
+
 1. Go to **Conflicts → Compare fixes**. Codex and Claude Code both rotate tokens, in different files. Choose one change to keep working on. Check the option to prevent the file pair from racing again.
 2. Pause the other PR. Relay shows its unique files and stops renewals for the paused issue. Only a maintainer can resume it. The pause does not approve either PR or write to GitHub.
 3. Under **File leases**, release the paused PR's lease. Request its path for a new issue while the other file remains leased. The linked-file rule blocks it. Remove that rule under **Conflicts** to undo the protection.
