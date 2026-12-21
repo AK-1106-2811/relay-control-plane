@@ -6,9 +6,10 @@ import { rateLimit } from 'express-rate-limit'
 import { z } from 'zod'
 import { resolve } from 'node:path'
 import { token, hash, fail, enqueue, lock, log } from './db.js'
-import { addAgent, reserve, release, snapshot, revoke, duration } from './leases.js'
+import { addAgent, reserve, release, snapshot, revoke, duration, cancelWait, handoff } from './leases.js'
 import { signature, signIn, register, ingest, appClient } from './github.js'
 import { template, inspect } from './protection.js'
+import { attest, engine, provider, setVerifier } from './core.js'
 
 export function application(db, demo, receive = ingest) {
   const app = express()
@@ -126,16 +127,26 @@ export function application(db, demo, receive = ingest) {
   })
   app.get('/api/me', async (req, res) => {
     const ids = req.user.repos.map((r) => r.id)
-    const connected = (
-      await db.all('select id from repos where id=any($1::text[]) and not disabled', [ids])
-    ).map((r) => r.id)
+    const active = await db.all(
+      'select id,team_reviews,installation from repos where id=any($1::text[]) and not disabled',
+      [ids],
+    )
+    const repos = req.user.repos.filter(
+      (r) =>
+        r.role !== 'reviewer' ||
+        active.some((a) => a.id === r.id && a.installation === r.installation && a.team_reviews),
+    )
+    const connected = repos.filter((r) => active.some((a) => a.id === r.id)).map((r) => r.id)
     res.json({
       ...req.user,
+      repos,
       connected,
       demo,
+      provider: demo || req.user.practice ? null : provider(),
       install: demo ? null : 'https://github.com/apps/' + env.GH_APP_SLUG + '/installations/new',
     })
   })
+  app.get('/api/adapter', (req, res) => res.download(resolve('bin/relay.js'), 'relay.js'))
   app.post('/api/logout', async (req, res) => {
     await db.all('delete from sessions where id=$1', [hash(req.cookies.sid || '')])
     res.clearCookie('sid', cookie).json({ ok: true })
@@ -143,10 +154,36 @@ export function application(db, demo, receive = ingest) {
   app.use('/api/repos/:repo', async (req, res, next) => {
     req.repo = req.user.repos.find((r) => r.id === req.params.repo)
     if (!req.repo) fail(403, 'Repository administration permission required')
+    // Reviewers get a narrow inbox. Never fall through to administration routes.
+    if (req.repo.role === 'reviewer') {
+      const { id, installation } = req.repo
+      const repo = await db.one(
+        'select id,name,verifier from repos where id=$1 and installation=$2 and team_reviews and not disabled',
+        [id, installation],
+      )
+      if (!repo || !req.user.userId || req.user.practice) fail(403, 'Team review is unavailable.')
+      if (req.path === '/' && req.method === 'GET') {
+        const pulls = await db.all(
+          'select num,sha,title,issue,status,detail from pulls where repo=$1 order by updated desc',
+          [id],
+        )
+        return res.json({ repo: { ...repo, verifier: engine(repo) }, pulls, reviewOnly: true })
+      }
+      const match = /^\/reviews\/(\d+)\/confirm$/.exec(req.path)
+      if (match && req.method === 'POST') {
+        await db.tx((t) =>
+          attest(t, id, match[1], req.body, req.user.login, { installation, userId: req.user.userId }),
+        )
+        return res.json({ ok: true })
+      }
+      fail(403, 'Only a repository administrator can perform this action.')
+    }
     if (req.path === '/connect' && req.method === 'POST' && !demo) {
       await db.tx(async (t) => {
-        await register(t, req.repo)
-        await enqueue(t, req.repo.id)
+        const record = await register(t, req.repo)
+        if (req.user.practice) return enqueue(t, record.id)
+        if (record.verifier) fail(409, 'Already connected. Refresh your repositories.')
+        await setVerifier(t, record.id, req.body, req.user.login)
       })
       return res.json({ ok: true })
     }
@@ -154,7 +191,40 @@ export function application(db, demo, receive = ingest) {
       fail(404, 'Connect this repository first')
     next()
   })
-  app.get('/api/repos/:repo', async (req, res) => res.json(await snapshot(db, req.repo.id)))
+  app.get('/api/repos/:repo', async (req, res) => {
+    const data = await snapshot(db, req.repo.id)
+    data.repo.verifier = req.user.practice ? 'lesson' : engine(data.repo)
+    res.json(data)
+  })
+  app.post('/api/repos/:repo/verifier', async (req, res) => {
+    if (demo || req.user.practice) fail(409, 'Choose a policy on a live repository.')
+    await db.tx((t) => setVerifier(t, req.repo.id, req.body, req.user.login))
+    res.json({ ok: true })
+  })
+  app.post('/api/repos/:repo/team', async (req, res) => {
+    if (demo || req.user.practice) fail(409, 'Team review requires a live repository.')
+    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(req.body)
+    const { id } = req.repo
+    await db.tx(async (t) => {
+      const repo = await lock(t, id)
+      if (repo.team_reviews === enabled) return
+      await t.all('update repos set team_reviews=$2 where id=$1', [id, enabled])
+      await t.all('delete from attestations where repo=$1', [id])
+      await log(
+        t,
+        id,
+        'policy',
+        req.user.login + (enabled ? ' enabled' : ' disabled') + ' review access for GitHub writers',
+      )
+      await enqueue(t, id, 'sync', { force: true })
+    })
+    res.json({ ok: true })
+  })
+  app.post('/api/repos/:repo/reviews/:num/confirm', async (req, res) => {
+    if (demo || req.user.practice) fail(409, 'Manual confirmation requires a live repository.')
+    await db.tx((t) => attest(t, req.repo.id, req.params.num, req.body, req.user.login))
+    res.json({ ok: true })
+  })
   app.get('/api/repos/:repo/ruleset', async (req, res) => {
     if (demo) fail(409, 'Connect GitHub first')
     res.attachment('relay-ruleset.json').json(template(env.GH_APP_ID))
@@ -186,6 +256,7 @@ export function application(db, demo, receive = ingest) {
         req.repo.id,
       ])
       await log(t, req.repo.id, 'settings', 'Lease policy updated by ' + req.user.login)
+      if (!input.paused) await handoff(t, req.repo.id)
     })
     res.json({ ok: true })
   })
@@ -211,10 +282,16 @@ export function application(db, demo, receive = ingest) {
   })
   app.use('/v1', async (req, res, next) => {
     const a = await db.one(
-      `select a.id,a.repo from agents a join repos r on r.id=a.repo where secret=$1 and not revoked and not disabled`,
+      `select a.id,a.repo, (a.last_contact is null or a.last_contact<now()-interval '30 seconds') refresh
+       from agents a join repos r on r.id=a.repo where secret=$1 and not revoked and not disabled`,
       [hash((req.get('Authorization') || '').replace(/^Bearer /, ''))],
     )
     if (!a) fail(401, 'Invalid agent key')
+    if (a.refresh)
+      await db.all(
+        "update agents set last_contact=now() where id=$1 and not revoked and (last_contact is null or last_contact<now()-interval '30 seconds')",
+        [a.id],
+      )
     req.owner = a.id
     req.repo = { id: a.repo }
     next()
@@ -231,7 +308,11 @@ export function application(db, demo, receive = ingest) {
   for (const path of ['/api/repos/:repo/leases', '/v1/leases']) {
     app.post([path, path + '/:id/renew'], async (req, res) => {
       const result = await db.tx((t) => reserve(t, req.repo.id, req.body, req.owner, req.params.id))
-      res.status(result.error ? 409 : 200).json(result)
+      res.status(result.error ? 409 : result.waiting ? 202 : 200).json(result)
+    })
+    app.post(path + '/:id/cancel', async (req, res) => {
+      await db.tx((t) => cancelWait(t, req.repo.id, req.params.id, req.owner))
+      res.json({ ok: true })
     })
     app.post(path + '/:id/release', async (req, res) => {
       await db.tx((t) => release(t, req.repo.id, req.params.id, req.owner))

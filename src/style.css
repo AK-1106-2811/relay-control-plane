@@ -980,6 +980,76 @@ body:has(dialog[open]) {
   padding: 0;
   height: 44px;
 }
+.review-inbox {
+  width: min(760px, calc(100% - 32px));
+  margin: 32px auto;
+  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
+}
+.review-inbox :is(section, article, label, select, textarea) {
+  min-width: 0;
+}
+.verify-options {
+  display: grid;
+  padding: 0;
+  border: 0;
+  margin: 0;
+  gap: 10px;
+  min-width: 0;
+}
+.verify-options legend {
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+.verify-options label {
+  grid-template-columns: 18px 1fr;
+  align-items: start;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.verify-options label:has(:checked),
+.review-proof {
+  background: #f6f5ff;
+  border-color: var(--primary);
+}
+.verify-options input {
+  margin: 2px 0;
+  accent-color: var(--primary);
+  height: 16px;
+}
+.verify-options svg {
+  margin: 0 7px -4px 0;
+  color: var(--primary);
+}
+.verify-options small {
+  display: block;
+  overflow-wrap: anywhere;
+  color: #50576e;
+  margin-top: 6px;
+}
+.verify-options label:has(:disabled) {
+  cursor: default;
+  color: #62697e;
+}
+.review-proof {
+  padding: 16px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.entry section,
+.entry section label,
+.entry section select {
+  min-width: 0;
+  max-width: 100%;
+}
+.entry section {
+  width: min(100%, 490px);
+  grid-template-columns: minmax(0, 1fr);
+  padding: clamp(16px, 5vw, 36px);
+}
 @media (min-width: 1500px) {
   :root {
     --sidebar: 244px;

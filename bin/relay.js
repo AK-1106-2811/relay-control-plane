@@ -10,7 +10,7 @@ async function call(op, input = {}) {
   const { id, ...body } = input
   const list = op === 'list' || op === 'status',
     create = op === 'reserve'
-  if (!create && !list && (!['renew', 'release'].includes(op) || !/^[0-9a-f-]{36}$/.test(id)))
+  if (!create && !list && (!['renew', 'release', 'cancel'].includes(op) || !/^[0-9a-f-]{36}$/.test(id)))
     throw Error('Expected a lease UUID')
   const path = list || create ? '' : '/' + id + '/' + op
   const res = await fetch(url.origin + (op === 'status' ? '/v1/status' : '/v1/leases' + path), {
@@ -21,6 +21,9 @@ async function call(op, input = {}) {
     signal: AbortSignal.timeout(15000),
   })
   const result = await res.json()
+  if (result.waiting)
+    result.instructions =
+      'Wait for relay_status to return WORK and a branch for this request ID. Do not edit while waiting.'
   if (!res.ok) throw Object.assign(Error(result.error), { result, code: res.status === 409 ? 3 : 1 })
   if (result.lease) {
     result.instructions =
@@ -54,12 +57,18 @@ const tools = [
       },
       ttl,
       requestKey: { type: 'string' },
+      wait: {
+        type: 'boolean',
+        description:
+          'If busy, join the waiting list for up to two hours. WAIT is never permission to edit.',
+      },
     },
     ['issue', 'paths'],
   ],
   ['renew', 'Extend a lease before expiry or attempt to reclaim an expired lease.', { id, ttl }, ['id']],
   ['release', 'Release your lease when work finishes.', { id }, ['id']],
   ['list', 'List your active leases.', {}, []],
+  ['cancel', 'Cancel a waiting request. Active leases require release.', { id }, ['id']],
 ].map(([name, description, properties, required]) => ({
   name: 'relay_' + name,
   description,
@@ -105,17 +114,24 @@ async function mcp() {
 }
 try {
   if (action === 'mcp') await mcp()
-  else if (['reserve', 'list', 'status', 'renew', 'release'].includes(action)) {
+  else if (['reserve', 'list', 'status', 'renew', 'release', 'cancel'].includes(action)) {
     const input =
       action === 'reserve'
-        ? { issue: Number(args[0]), paths: args.slice(1), requestKey: process.env.RELAY_REQUEST_KEY }
+        ? {
+            issue: Number(args[0]),
+            paths: args.slice(1),
+            requestKey: process.env.RELAY_REQUEST_KEY,
+            wait: process.env.RELAY_WAIT === '1',
+          }
         : action === 'list'
           ? {}
           : { id: args[0], ttl: args[1] ? Number(args[1]) : undefined }
-    console.log(JSON.stringify(await call(action, input), null, 2))
+    const result = await call(action, input)
+    console.log(JSON.stringify(result, null, 2))
+    if (result.waiting) process.exitCode = 4
   } else {
     console.error(
-      'Usage: node bin/relay.js reserve ISSUE PATH... | list | status | renew UUID [minutes] | release UUID | mcp',
+      'Usage: node bin/relay.js reserve ISSUE PATH... | list | status | cancel UUID | renew UUID [minutes] | release UUID | mcp',
     )
     process.exitCode = 2
   }

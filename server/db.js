@@ -56,7 +56,9 @@ export async function enqueue(db, id, target = 'sync', payload = {}) {
   await db.all(`update repos set version=version+1 where id=$1`, [id])
   await db.all(
     `insert into jobs(repo,target,payload,due) values($1,$2,$3,now()+interval '1 second')
- on conflict(repo,target) do update set payload=excluded.payload,revision=jobs.revision+1,
+ on conflict(repo,target) do update set payload=case
+   when jobs.target='sync' and jobs.payload @> '{"force":true}' then excluded.payload || '{"force":true}'::jsonb
+   else excluded.payload end,revision=jobs.revision+1,
  due=least(jobs.due,excluded.due),attempts=0,error=null`,
     [id, target, JSON.stringify(payload)],
   )

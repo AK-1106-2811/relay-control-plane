@@ -4,6 +4,7 @@ import { log, hash, enqueue } from './db.js'
 import { appClient, pages } from './github.js'
 import { preflight, fingerprint } from './verify.js'
 import { loadPatch, prepare, plan, review } from './review.js'
+import { coreVerdict, engine, localReview, provider } from './core.js'
 
 import { checkName as name } from './protection.js'
 const title = {
@@ -22,6 +23,7 @@ const finish = (call, id, status, detail) =>
     conclusion: status === 'Verified' ? 'success' : 'failure',
     output: {
       title: title[status],
+      ...(detail.annotations?.length ? { annotations: detail.annotations } : {}),
       summary: [
         detail.reason,
         ...(detail.conflicts || []).map((p) => `#${p.number} · ${p.relation} — ${p.evidence}`),
@@ -160,36 +162,87 @@ async function assertHeads(call, all) {
   if (latest.length !== all.length || all.some((x, i) => !same(x.pr, latest[i])))
     throw Object.assign(new Error('PR set changed'), { stale: true })
 }
-function scopeFor(x, all) {
+async function assertIssue(call, x) {
+  // A maintainer can edit the acceptance criteria during a slow review.
+  const issue = await call('/issues/' + x.lease.issue)
+  if (
+    issue.state !== 'open' ||
+    issue.pull_request ||
+    issue.number !== x.issue.number ||
+    issue.title !== x.issue.title ||
+    issue.body !== x.issue.body
+  )
+    throw Object.assign(new Error('Issue changed'), { stale: true })
+}
+function scopeFor(x, all, mode) {
   return plan(
     x,
     all.filter((peer) => peer !== x),
+    mode === 'core',
   )
 }
-function assessment(x, all) {
+function assessment(x, all, repo, model) {
   const block = preflight(x, all)
-  const scope = scopeFor(x, all)
-  return { block, scope, digest: fingerprint([block, x.lease?.id, scope.digest]) }
+  const mode = model && !repo.verifier ? 'custom' : engine(repo)
+  const scope = scopeFor(x, all, mode)
+  const digest = fingerprint([
+    'gate-v2',
+    repo.id,
+    repo.installation,
+    mode,
+    repo.provider_id,
+    repo.team_reviews,
+    x.pr.user?.id,
+    block,
+    x.lease?.id,
+    scope.digest,
+  ])
+  return { block, scope, digest, mode }
+}
+
+async function verifyChange(db, j, repo, x, assessment, model) {
+  const { scope, digest, mode } = assessment
+  if (mode === 'core') return coreVerdict(db, repo, x, scope, digest)
+  if (mode === 'model') {
+    if (!repo.provider_id || repo.provider_id !== provider()?.id)
+      return {
+        status: 'Needs review',
+        reason:
+          'The AI provider changed or is unavailable. Select a provider or local review in Settings.',
+      }
+    // Exact conflicts can be reported without sending any code to a provider.
+    const local = localReview(x, scope.peers)
+    if (local.conflicts) return local
+  }
+  return review(db, repo.id, scope, model, () => guard(db, j, repo))
 }
 
 export async function sync(db, j, repo, call, model) {
   const all = await load(db, repo, call, j)
   const changed = []
   for (const x of all) {
-    const { block, scope, digest } = assessment(x, all)
+    const { block, scope, digest, mode } = assessment(x, all, repo, model)
     if (
       x.old?.detail.digest === digest &&
+      !x.old.detail.confirming &&
       !['Verifying', 'Error'].includes(x.old.status) &&
       !j.payload.force
     )
       continue
     await guard(db, j, repo)
+    await db.all('delete from attestations where repo=$1 and num=$2 and digest<>$3', [
+      repo.id,
+      x.pr.number,
+      digest,
+    ])
     const check =
       x.old?.status === 'Verifying' && x.old.sha === x.pr.head.sha && x.old.detail.check
         ? { id: x.old.detail.check }
         : await start(call, x.pr.head.sha)
     const detail = {
       digest,
+      engine: mode,
+      author: x.pr.user?.id ? String(x.pr.user.id) : null,
       check: check.id,
       proof: x.authorized ? x.lease.id : null,
       files: x.files.map((f) => f.filename),
@@ -197,7 +250,7 @@ export async function sync(db, j, repo, call, model) {
       peers: scope.peers.length,
       reason: 'Comparing this revision with the issue and open pull requests.',
     }
-    changed.push({ x, block, detail })
+    changed.push({ x, block, detail, mode })
     await persist(db, repo, x, 'Verifying', detail)
   }
   let error
@@ -208,12 +261,23 @@ export async function sync(db, j, repo, call, model) {
     try {
       verdict = block
         ? { status: block === x.problem ? 'Needs review' : 'Blocked', reason: block }
-        : await review(db, repo.id, scopeFor(x, all), model, () => guard(db, j, repo))
+        : await verifyChange(
+            db,
+            j,
+            repo,
+            x,
+            { scope: scopeFor(x, all, item.mode), digest: detail.digest, mode: item.mode },
+            model,
+          )
     } catch (e) {
+      if (e.stale) throw e
       error = e
       verdict = {
         status: 'Error',
-        reason: 'The verifier could not return a complete assessment. Relay will retry.',
+        reason:
+          e.message === 'Daily model limit reached'
+            ? 'Daily AI budget exhausted. Relay will retry after midnight UTC. A maintainer can switch to local review in Settings.'
+            : 'The verifier could not return a complete assessment. Relay will retry.',
       }
     }
     Object.assign(detail, verdict)
@@ -249,12 +313,13 @@ export async function sync(db, j, repo, call, model) {
     repo.id,
     all.map((x) => x.pr.number),
   ])
-  for (const table of ['holds', 'strikes'])
+  for (const table of ['holds', 'strikes', 'attestations'])
     await db.all(`delete from ${table} where repo=$1 and not (num=any($2::int[]))`, [
       repo.id,
       all.map((x) => x.pr.number),
     ])
   for (const { x, detail } of changed) {
+    if (detail.status === 'Verified') await assertIssue(call, x)
     await guard(db, j, repo)
     await finish(call, detail.check, detail.status, detail)
     await db.tx(async (t) => {
@@ -293,17 +358,19 @@ export async function group(db, j, repo, call, model) {
   }
   if (candidates.length === 1) {
     const x = candidates[0]
-    const { block, scope, digest } = assessment(x, all)
+    const assessmentNow = assessment(x, all, repo, model)
+    const { block, digest } = assessmentNow
     if (block) verdict.reason = block
     else if (
       x.old?.sha === x.pr.head.sha &&
       x.old.status === 'Verified' &&
       x.old.detail.digest === digest
     )
-      verdict = await review(db, repo.id, scope, model, () => guard(db, j, repo))
+      verdict = await verifyChange(db, j, repo, x, assessmentNow, model)
     else verdict.reason = 'The current change and its peers need an up-to-date passing Relay check.'
   }
   await assertHeads(call, all)
+  if (verdict.status === 'Verified') await assertIssue(call, candidates[0])
   await guard(db, j, repo)
   await finish(call, check.id, verdict.status, verdict)
   await log(db, repo.id, 'queue', 'Merge group ' + j.target.slice(0, 8) + ' · ' + verdict.status)

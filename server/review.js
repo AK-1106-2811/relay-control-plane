@@ -71,12 +71,29 @@ export function prepare(x) {
   return x
 }
 
-export function plan(target, peers) {
+export function plan(target, peers, local = false) {
   const input = { issue: target.requirement, target: target.description, peers: [] }
   const budget = limit() - size(input)
   const key = fingerprint(['comparison-index', target.version])
   const digest = fingerprint([target.version, limit(), peers.map((p) => p.version).sort()])
   const base = { input, key, digest, peers, budget }
+  // Local checks compare indexed edits. No model prompt must fit both PRs.
+  if (local) {
+    const missing = peers.filter((p) => !p.complete)
+    return {
+      ...base,
+      reason: target.problem,
+      warning: missing.length
+        ? 'Cannot check the full diff for ' +
+          missing
+            .slice(0, 6)
+            .map((p) => '#' + p.pr.number)
+            .join(', ') +
+          (missing.length > 6 ? ' and other PRs' : '') +
+          '. Provide complete text patches before confirming.'
+        : undefined,
+    }
+  }
   if (!target.complete || budget < 0)
     return {
       ...base,

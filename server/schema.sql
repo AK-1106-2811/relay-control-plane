@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS agents (
  secret text unique, revoked boolean default false, seen timestamptz default now(),
  unique(repo,name), unique(repo,id)
 );
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS last_contact timestamptz;
 CREATE TABLE IF NOT EXISTS leases (
  id uuid primary key, repo text references repos on delete cascade, agent uuid,
  issue integer not null, paths text[] not null, branch text not null,
@@ -16,6 +17,14 @@ CREATE TABLE IF NOT EXISTS leases (
  unique(repo,branch),unique(repo,agent,request_key)
 );
 CREATE INDEX IF NOT EXISTS current_leases ON leases(repo,expires) WHERE released is null;
+CREATE TABLE IF NOT EXISTS waitlist (
+ id uuid primary key, repo text not null, agent uuid not null, issue integer not null,
+ paths text[] not null, ttl integer not null, request_key text,
+ created timestamptz not null default clock_timestamp(),
+ expires timestamptz not null default clock_timestamp()+interval '2 hours',
+ foreign key(repo,agent) references agents(repo,id) on delete cascade,
+ unique(repo,agent)
+);
 CREATE TABLE IF NOT EXISTS pulls (
  repo text references repos on delete cascade, num int, sha text, title text, branch text,
  issue int, agent text, status text, detail jsonb, updated timestamptz default now(), primary key(repo,num)
@@ -53,5 +62,13 @@ CREATE TABLE IF NOT EXISTS holds (
 );
 CREATE TABLE IF NOT EXISTS strikes (
  repo text references repos on delete cascade, num int, sha text, status text, count int,
+ primary key(repo,num)
+);
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS verifier text CHECK(verifier IN ('core','model'));
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS provider_id text;
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS team_reviews boolean not null default false;
+CREATE TABLE IF NOT EXISTS attestations (
+ repo text references repos on delete cascade, num int, digest text not null,
+ actor text not null, note text not null, created timestamptz not null default now(),
  primary key(repo,num)
 );

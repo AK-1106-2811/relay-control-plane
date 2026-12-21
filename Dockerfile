@@ -10,6 +10,7 @@ ENV NODE_ENV=production MODE=live PORT=4310
 COPY --from=build /app/node_modules node_modules
 COPY --from=build /app/dist dist
 COPY server server
+COPY bin bin
 COPY package*.json ./
 USER node
 EXPOSE 4310

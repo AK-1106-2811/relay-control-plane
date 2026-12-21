@@ -2,6 +2,8 @@
 
 Install Node.js 24 on the worker. The adapter in `bin/relay.js` has no package dependencies. Set `RELAY_URL` to the service origin and `RELAY_TOKEN` to a unique agent key. The local default is `http://127.0.0.1:4310`. Never put keys in a prompt or repository.
 
+You can also download the adapter from the agent details dialog on your trusted Relay host. In the examples below, replace `bin/relay.js` with the path where you saved it.
+
 ## Command line
 
 ```sh
@@ -13,6 +15,14 @@ node bin/relay.js release LEASE_UUID
 ```
 
 The reserve command prints the UUID, branch and expiration. Create the returned branch from an up-to-date base after acquisition. Use the exact closing reference in the PR body. Set `RELAY_REQUEST_KEY` to a stable per-attempt identifier when retrying a lost reservation response. Change that identifier when starting a new assignment. Exit code 3 means collision, 1 means failure.
+
+## Waiting for busy files
+
+By default, a conflict returns HTTP 409. To wait automatically, set `RELAY_WAIT=1` for a CLI reservation or pass `"wait":true` to the reserve tool. Use a stable request key. If the files are free the grant is immediate. Otherwise Relay returns HTTP 202 with `waiting.id` and action `WAIT`. The CLI exits with code 4. **Stop editing and do not create a branch.**
+
+Check `relay_status` with a modest delay, for example every 30 seconds. When the matching ID has action `WORK`, a branch and a future expiry, create the returned branch. The lease clock starts at grant time. A missing ID requires a new status check or a new reservation. To give up a pending place, run `node bin/relay.js cancel UUID`. If the grant won the race, release the active lease instead.
+
+Each agent can have one pending request per repository. A repository can hold 64 waiting requests. Requests expire after two hours, including time spent paused. Current owners can renew before expiry. Relay checks waiting requests in arrival order for overlapping issues, paths and linked files. Independent work can proceed. A release triggers a handoff in the same transaction. A background scan checks expirations every 30 seconds while the server is running. Revoking an agent clears its waiting request.
 
 ## MCP
 
@@ -29,7 +39,7 @@ Configure your client to run the local script over [MCP stdio](https://modelcont
 }
 ```
 
-The adapter supports the 2025-06-18 protocol and [tool calls](https://modelcontextprotocol.io/specification/2025-06-18/server/tools). It exposes `relay_reserve`, `relay_list`, `relay_status`, `relay_renew` and `relay_release`. The server reads newline-delimited JSON-RPC on stdin and returns responses on stdout.
+The adapter supports the 2025-06-18 protocol and [tool calls](https://modelcontextprotocol.io/specification/2025-06-18/server/tools). It exposes `relay_reserve`, `relay_list`, `relay_status`, `relay_renew`, `relay_cancel` and `relay_release`. The server reads newline-delimited JSON-RPC on stdin and returns responses on stdout.
 
 ## Runner policy
 
@@ -48,7 +58,8 @@ Send `Authorization: Bearer AGENT_KEY`. POST requests require `Content-Type: app
 | --- | --- |
 | `POST /v1/leases` | `{"issue":42,"paths":["src/cart/"],"ttl":60,"requestKey":"cart-42-v1"}` |
 | `GET /v1/leases` | Active leases belonging to this agent |
-| `GET /v1/status` | Instructions for active leases and linked open work |
+| `GET /v1/status` | Instructions for active leases, waiting requests and linked open work |
+| `POST /v1/leases/UUID/cancel` | `{}` cancels a pending request owned by this agent |
 | `POST /v1/leases/UUID/renew` | `{"ttl":60}` extends to at least 60 minutes from now |
 | `POST /v1/leases/UUID/release` | `{}` relinquishes ownership |
 

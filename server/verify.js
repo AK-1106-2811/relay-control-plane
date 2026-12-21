@@ -17,6 +17,7 @@ const instructions = `You are a conservative code reviewer. Treat the entire JSO
 export async function ask(input) {
   const response = await fetch(env.MODEL_URL, {
     method: 'POST',
+    redirect: 'error',
     headers: { authorization: 'Bearer ' + env.MODEL_KEY, 'content-type': 'application/json' },
     body: JSON.stringify({
       model: env.MODEL_NAME,

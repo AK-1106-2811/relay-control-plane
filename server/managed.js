@@ -9,6 +9,7 @@ import { application } from './app.js'
 import { appClient, ingest } from './github.js'
 import { runOne, maintain } from './worker.js'
 import { lessonReview } from './lesson.js'
+import { queueTimer } from './leases.js'
 import { pathToFileURL } from 'node:url'
 
 export function seal(config, key) {
@@ -94,11 +95,13 @@ function startJobs(db, repo, branch) {
   }
   process.on('relay:queued', drain)
   const reconciliation = setInterval(recover, 3600000)
+  const stopQueue = queueTimer(db)
   recover()
   return async () => {
     closed = true
     clearTimeout(timer)
     clearInterval(reconciliation)
+    await stopQueue()
     process.off('relay:queued', drain)
     while (running) await new Promise((resolve) => setTimeout(resolve, 100))
   }

@@ -114,14 +114,19 @@ export async function recordReview(db, id, pr, lease, status) {
   }
 }
 export async function instructions(db, agent) {
-  return db.all(
+  const leases = await db.all(
     `select l.id,l.issue,l.branch,l.expires,l.paths,p.num,p.status,h.reason,h.keep,
  case when h.num is not null then 'STOP' when l.expires<=now() or l.released is not null then 'RENEW_OR_RESERVE'
- when p.status='Verified' then 'WAIT_FOR_MERGE' when p.status='Verifying' or p.status='Error' then 'WAIT'
+ when p.status='Verified' then 'WAIT_FOR_MERGE' when p.status in ('Verifying','Error','Needs review') then 'WAIT'
  when p.status='Overlap' then 'COORDINATE' when p.num is not null then 'REVIEW_FEEDBACK' else 'WORK' end as action
  from leases l left join pulls p on p.repo=l.repo and p.branch=l.branch
  left join holds h on h.repo=l.repo and h.branch=l.branch
  where l.agent=$1 and ((l.released is null and l.expires>now()) or p.num is not null or h.num is not null) order by l.created desc`,
     [agent],
   )
+  const waiting = await db.all(
+    "select id,issue,paths,expires,'WAIT' as action,'Waiting for a reservation' as reason from waitlist where agent=$1 and expires>clock_timestamp()",
+    [agent],
+  )
+  return [...leases, ...waiting]
 }

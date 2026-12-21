@@ -5,4 +5,5 @@ dist
 .data
 *.log
 tests
+test-results
 work

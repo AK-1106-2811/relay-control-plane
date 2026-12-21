@@ -1,6 +1,7 @@
 import { createPrivateKey, createHmac, timingSafeEqual } from 'node:crypto'
 import { SignJWT } from 'jose'
 import { enqueue, fail, log } from './db.js'
+import { handoff } from './leases.js'
 const env = process.env
 export function signature(raw, sig, secret) {
   const expected = Buffer.from('sha256=' + createHmac('sha256', secret).update(raw).digest('hex'))
@@ -39,7 +40,7 @@ export async function pages(call, path, key, max = 30) {
   }
   throw new Error('Pagination safety limit reached')
 }
-export async function appClient(repo) {
+async function issueToken(repo) {
   const now = Math.floor(Date.now() / 1000)
   const jwt = await new SignJWT({})
     .setProtectedHeader({ alg: 'RS256' })
@@ -47,13 +48,59 @@ export async function appClient(repo) {
     .setIssuedAt(now - 30)
     .setExpirationTime(now + 540)
     .sign(createPrivateKey(env.GH_PRIVATE_KEY.replace(/\\n/g, '\n')))
-  const { token } = await github(
-    jwt,
-    '/app/installations/' + repo.installation + '/access_tokens',
-    'POST',
-    { repository_ids: [Number(repo.id)] },
-  )
-  return (path, ...args) => github(token, '/repos/' + repo.name + path, ...args)
+  return github(jwt, '/app/installations/' + repo.installation + '/access_tokens', 'POST', {
+    repository_ids: [Number(repo.id)],
+  })
+}
+
+// Scope credentials to one installation and repository, including concurrent requests.
+// Refresh before expiry even if a worker keeps the same client for a long job.
+export function installationClients(issue = issueToken, request = github, clock = Date.now) {
+  const entries = new Map()
+  const key = (repo) => JSON.stringify([env.GH_APP_ID, String(repo.installation), String(repo.id)])
+  function entry(repo) {
+    const id = key(repo)
+    const current = entries.get(id)
+    if (current && current.until > clock()) return current
+    if (entries.size >= 512) entries.delete(entries.keys().next().value)
+    const next = { until: Infinity }
+    entries.set(id, next)
+    next.value = Promise.resolve()
+      .then(() => issue(repo))
+      .then(({ token, expires_at }) => {
+        const expires = Date.parse(expires_at)
+        if (!token || !Number.isFinite(expires) || expires <= clock())
+          throw Error('Invalid installation credential')
+        next.until = expires - 300000
+        return token
+      })
+      .catch((error) => {
+        if (entries.get(id) === next) entries.delete(id)
+        throw error
+      })
+    return next
+  }
+  const client =
+    async (repo) =>
+    async (path, ...args) => {
+      const current = entry(repo)
+      const token = await current.value
+      try {
+        return await request(token, '/repos/' + repo.name + path, ...args)
+      } catch (error) {
+        if (error.http === 401 && entries.get(key(repo)) === current) entries.delete(key(repo))
+        // Avoid replaying a write. The job retry will use a fresh token.
+        throw error
+      }
+    }
+  client.invalidate = (repo) => entries.delete(key(repo))
+  return client
+}
+export const appClient = installationClients()
+export function repositoryRole(r, userId) {
+  if (r.archived || !userId) return null
+  if (r.permissions?.admin === true || r.owner?.id === userId) return 'admin'
+  return r.permissions?.push === true ? 'reviewer' : null
 }
 export async function signIn(code) {
   const res = await fetch('https://github.com/login/oauth/access_token', {
@@ -82,8 +129,10 @@ export async function signIn(code) {
       'repositories',
     )) {
       if (env.RELAY_REPO_ID && String(r.id) !== env.RELAY_REPO_ID) continue
-      if ((r.permissions?.admin || r.owner?.id === userId) && !r.archived)
+      const role = repositoryRole(r, userId)
+      if (role && (role === 'admin' || !env.RELAY_OWNER_ID))
         repos.push({
+          role,
           id: String(r.id),
           name: r.full_name,
           branch: r.default_branch,
@@ -91,7 +140,7 @@ export async function signIn(code) {
         })
     }
   }
-  return { login, repos }
+  return { login, userId: String(userId), repos }
 }
 export async function register(db, r) {
   const repo = await db.one(
@@ -116,11 +165,14 @@ export async function ingest(db, event, delivery, p) {
     const removed = p.repositories_removed?.map((r) => String(r.id)) || []
     if (['deleted', 'suspend'].includes(p.action) || removed.length) {
       const repos = await db.all(
-        'update repos set disabled=true,version=version+1 where installation=$1 and ($2 or id=any($3::text[])) returning id',
+        'update repos set disabled=true,verifier=null,provider_id=null,team_reviews=false,version=version+1 where installation=$1 and ($2 or id=any($3::text[])) returning id',
         [installation, !removed.length, removed],
       )
       for (const repo of repos) {
+        appClient.invalidate({ id: repo.id, installation })
         await db.all('delete from jobs where repo=$1', [repo.id])
+        await db.all('delete from waitlist where repo=$1', [repo.id])
+        await db.all('delete from attestations where repo=$1', [repo.id])
         await db.all('update agents set revoked=true,secret=null where repo=$1', [repo.id])
         await db.all('update leases set released=now() where repo=$1 and released is null', [repo.id])
         await db.all("delete from sessions where profile->'repos' @> $1::jsonb", [
@@ -177,11 +229,13 @@ export async function ingest(db, event, delivery, p) {
     else if (p.action === 'checks_requested') await enqueue(db, id, group.head_sha, group)
   } else {
     if (event === 'pull_request' && p.action === 'closed') {
+      await db.all('delete from attestations where repo=$1 and num=$2', [id, p.number])
       await db.all(
         `update leases set released=now() where repo=$1 and branch=$2 and released is null
     and $3=$1`,
         [id, p.pull_request.head.ref, String(p.pull_request.head.repo?.id)],
       )
+      await handoff(db, id)
       await log(
         db,
         id,

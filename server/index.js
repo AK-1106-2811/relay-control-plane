@@ -2,6 +2,8 @@ import { application } from './app.js'
 import { connect } from './db.js'
 import { seed } from './demo.js'
 import { workers } from './worker.js'
+import { validateProvider } from './core.js'
+import { queueTimer } from './leases.js'
 const env = process.env
 const demo = (env.MODE || 'demo') === 'demo'
 if (!demo) {
@@ -20,16 +22,13 @@ if (!demo) {
     'GH_CLIENT_ID',
     'GH_CLIENT_SECRET',
     'GH_WEBHOOK_SECRET',
-    'MODEL_URL',
-    'MODEL_NAME',
-    'MODEL_KEY',
   ]) {
     if (!env[k]) throw new Error('Missing ' + k)
   }
+  validateProvider(env)
   if (
     !env.ORIGIN.startsWith('https://') ||
     new URL(env.ORIGIN).origin !== env.ORIGIN ||
-    !env.MODEL_URL.startsWith('https://') ||
     env.GH_WEBHOOK_SECRET.length < 32
   )
     throw new Error('Use HTTPS, canonical origin and strong webhook secret')
@@ -37,6 +36,7 @@ if (!demo) {
 const db = await connect(demo ? null : env.DATABASE_URL, demo ? env.DEMO_DIR : undefined)
 if (demo) await seed(db)
 const stop = demo ? async () => {} : workers(db)
+const stopQueue = queueTimer(db)
 const server = application(db, demo).listen(
   Number(env.PORT || 4310),
   demo ? '127.0.0.1' : '0.0.0.0',
@@ -45,6 +45,7 @@ const server = application(db, demo).listen(
 async function shutdown() {
   server.close()
   await stop()
+  await stopQueue()
   await db.close()
 }
 process.once('SIGINT', shutdown)

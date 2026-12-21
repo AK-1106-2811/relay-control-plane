@@ -1,13 +1,18 @@
 import { chromium } from 'playwright-core'
 import assert from 'node:assert/strict'
-import { connect } from '../server/db.js'
+import { connect, hash } from '../server/db.js'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { application } from '../server/app.js'
 import { seed } from '../server/demo.js'
+import { reserve } from '../server/leases.js'
+import { runOne } from '../server/worker.js'
 const db = await connect()
 await seed(db)
 const server = application(db, true).listen(0, '127.0.0.1')
 await new Promise((r) => server.once('listening', r))
 let browser
+const live = createServer()
 try {
   browser = await chromium.launch({ channel: process.env.BROWSER || 'chrome', headless: true })
   const page = await browser.newPage()
@@ -43,6 +48,16 @@ try {
   await page.locator('textarea').fill('src/session/')
   await click('Create lease')
   await page.locator('[role=alert]').waitFor()
+  await page.getByLabel('Wait in line if files are busy').check()
+  await click('Create lease')
+  await wait('Waiting for files')
+  await click('Cancel')
+  await click('Confirm')
+  await wait('Waiting request cancelled')
+  await click('Menu')
+  await click('Overview')
+  await click('New lease')
+  await page.locator('[name=issue]').fill('707')
   await page.locator('textarea').fill('newPath/')
   await click('Create lease')
   await wait('Lease details')
@@ -70,11 +85,132 @@ try {
   await page.getByLabel('Pause new leases and renewals').check()
   await click('Save policy')
   await wait('Manage settings')
+  // Exercise the live-mode dashboard on loopback with a synthetic admin session.
+  live.listen(0, '127.0.0.1')
+  await once(live, 'listening')
+  const origin = 'http://127.0.0.1:' + live.address().port
+  Object.assign(process.env, { ORIGIN: origin, MODEL_NAME: '', MODEL_KEY: '', MODEL_URL: '' })
+  live.on('request', application(db, false))
+  const repo = { id: '708', installation: '77', name: 'small-team/shop', branch: 'main' }
+  await db.all("insert into sessions values($1,$2,now()+interval '15 minutes')", [
+    hash('browser'),
+    JSON.stringify({ login: 'sam', repos: [repo] }),
+  ])
+  await page.context().addCookies([{ name: 'sid', value: 'browser', url: origin }])
+  await page.goto(origin)
+  const ai = page.getByRole('radio', { name: /AI-assisted review/ })
+  await ai.waitFor()
+  assert.equal(await ai.isDisabled(), true)
+  Object.assign(process.env, {
+    MODEL_NAME: 'Reviewer',
+    MODEL_KEY: 'test',
+    MODEL_URL: 'https://provider.example.org/chat',
+  })
+  await page.reload()
+  await page.getByText('https://provider.example.org', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('radio', { name: /Local checks/ }).isChecked(), true)
+  await page.getByLabel('GitHub repository').selectOption(repo.id)
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 940 })
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+    if (process.env.SHOTS)
+      await page.screenshot({ path: process.env.SHOTS + '/setup-' + width + '.png', fullPage: true })
+  }
+  await page.getByRole('button', { name: /Connect repository/ }).click()
+  await page.waitForSelector('.map')
+  assert.equal((await db.one("select verifier from repos where id='708'")).verifier, 'core')
+  await wait('Connect two agents to small-team/shop')
+  await click('Add agent')
+  await page.locator('dialog input').fill('Codex Blue')
+  await click('Generate key')
+  await wait('Waiting for first contact')
+  await page.getByRole('link', { name: 'Download relay.js' }).waitFor()
+  await click('Close')
+  const agent = await db.one("select id from agents where repo='708'")
+  const { lease } = await db.tx((t) => reserve(t, repo.id, { issue: 1, paths: ['cart.js'] }, agent.id))
+  const pr = {
+    number: 42,
+    state: 'open',
+    title: 'Calculate total',
+    body: 'Fixes #1',
+    user: { id: 4 },
+    changed_files: 1,
+    head: { repo: { id: 708 }, ref: lease.branch, sha: '0123456789' },
+    base: { repo: { id: 708 }, ref: 'main', sha: 'base' },
+  }
+  const checks = []
+  const client = async () => async (path, method, data) => {
+    if (path.startsWith('/pulls?')) return [pr]
+    if (path === '/pulls/42') return pr
+    if (path.startsWith('/pulls/42/files?'))
+      return [
+        {
+          filename: 'cart.js',
+          status: 'added',
+          additions: 1,
+          deletions: 0,
+          patch: '@@ -0,0 +1 @@\n+const total = Math.round(price - discount)',
+        },
+      ]
+    if (path === '/issues/1') return { number: 1, state: 'open', title: 'Round totals after discounts' }
+    if (path === '/check-runs') return { id: checks.push(data) }
+    if (method === 'PATCH') return Object.assign(checks.at(-1), data)
+    throw Error(path)
+  }
+  async function checkReview(expected) {
+    await db.all("update jobs set due=now() where repo='708'")
+    await runOne(db, client)
+    assert.equal(await db.one("select error from jobs where repo='708'"), undefined)
+    assert.equal(checks.at(-1).conclusion, expected)
+  }
+  await checkReview('failure')
+  await page.reload()
+  await page.getByText('Calculate total', { exact: true }).first().click()
+  const confirm = page.getByRole('button', { name: 'Confirm review and recheck' })
+  await confirm.waitFor()
+  assert.equal(await confirm.isDisabled(), true)
+  await page.locator('dialog textarea').fill('Checked totals and rounding in tests')
+  await confirm.click()
+  await page.locator('dialog').waitFor({ state: 'detached' })
+  assert.equal((await db.one("select actor from attestations where repo='708'")).actor, 'sam')
+  await checkReview('success')
+  await click('Settings')
+  await ai.check()
+  await click('Save review method')
+  await wait('Review method saved. Rechecking open changes.')
+  assert.equal((await db.one("select verifier from repos where id='708'")).verifier, 'model')
+  assert.equal(await db.one("select actor from attestations where repo='708'"), undefined)
+  await page.getByRole('radio', { name: /Local checks/ }).check()
+  await click('Save review method')
+  await page.getByRole('button', { name: 'Save review method', disabled: true }).waitFor()
+  await page.getByLabel('Allow reviewers with GitHub write access').check()
+  await click('Save team access')
+  await wait('Team access updated.')
+  await checkReview('failure')
+  await db.all("insert into sessions values($1,$2,now()+interval '15 minutes')", [
+    hash('writer'),
+    JSON.stringify({ login: 'kim', userId: '7', repos: [{ ...repo, role: 'reviewer' }] }),
+  ])
+  await page.context().addCookies([{ name: 'sid', value: 'writer', url: origin }])
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.reload()
+  await wait('Team reviews')
+  await wait('Review this revision')
+  assert.equal(await page.getByRole('button', { name: 'Settings' }).count(), 0)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/team.png', fullPage: true })
+  await page.locator('article textarea').fill('Reviewed price rounding with a discount.')
+  await confirm.click()
+  await wait('Confirmation recorded. Rechecking the revision.')
+  assert.equal((await db.one("select actor from attestations where repo='708'")).actor, 'kim')
+  await checkReview('success')
+  console.log('Repository setup, local confirmation, provider selection and policy change passed.')
   assert.deepEqual(errors, [])
   console.log(
     'Responsive layouts, conflict decision, lease rejection and release, search, map, filters, credentials and pause passed.',
   )
 } finally {
+  live.close()
   await browser?.close()
   server.close()
   await db.close()

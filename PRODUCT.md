@@ -2,7 +2,16 @@
 
 ## Who would use this first?
 
-Start with a maintainer who runs two or more coding agents in one GitHub repository, can install an App, and controls the runners. A useful first customer has already spent time reconciling competing fixes. Someone who uses a single assistant and reviews every diff is less likely to need the coordination overhead.
+Relay is for small GitHub teams running two or more coding agents in the same repository. The first users are maintainers who can install a GitHub App, control their runners and have already spent time reconciling competing fixes. A teammate with write access can help review proposals when an administrator enables team access.
+
+## How a working day looks
+
+1. A maintainer chooses local checks or an approved AI provider for the repository. Each agent gets its own key. First contact shows which workers have actually reached Relay.
+2. Blue reserves a folder for an issue. Gold asks for a file inside it and joins the waiting list. A third agent working on a different folder can begin immediately.
+3. Blue opens a PR. Relay checks ownership, the linked issue, changed paths and competing proposals. Local mode asks a person to check behavior and tests. AI mode can compare different implementations with the issue requirements.
+4. After release, Gold receives a branch and a time-limited reservation. The runner must see `WORK` before editing. A change to the competing proposals prompts a fresh assessment.
+
+Try this first in a repository where all contributors can follow the reservation policy. The [deployment guide](README.md#live-deployment) covers the remaining limits around forks, large patches, connectivity and the merge queue.
 
 ## What is already available?
 

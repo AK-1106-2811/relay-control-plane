@@ -47,6 +47,13 @@ import github from '@lobehub/icons-static-svg/icons/github.svg'
 import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import './style.css'
+import {
+  VerificationChoice,
+  VerifySettings,
+  ReviewActions,
+  ReviewInbox,
+  policyBody,
+} from './Verification.jsx'
 
 const Store = createContext()
 const useApp = () => useContext(Store)
@@ -167,6 +174,21 @@ function Button({ children, primary, ...props }) {
   )
 }
 function Login({ user, error }) {
+  const [method, setMethod] = useState('core')
+  const [selected, choose] = useState('')
+  const [failure, setFailure] = useState('')
+  const [pending, setPending] = useState(false)
+  async function connect() {
+    setPending(true)
+    try {
+      await api('/api/repos/' + selected + '/connect', policyBody(method, user.provider))
+      localStorage.repo = selected
+      location.reload()
+    } catch (e) {
+      setFailure(e.message)
+      setPending(false)
+    }
+  }
   return (
     <div className="entry">
       <section className="panel">
@@ -178,28 +200,40 @@ function Login({ user, error }) {
               ? 'Reserve files, catch duplicate fixes and check each pull request against its issue.'
               : user.practice
                 ? 'Install the app on your training repository, then refresh GitHub access. The Git lesson verifier runs without an external model.'
-                : 'Choose a repository you administer. Review sends open diffs and issue text to the configured model.')}
+                : 'Choose a GitHub repository you administer. Each repository has its own agents, reservations and review policy.')}
         </p>
-        {user?.repos.map((r) => (
-          <Button
-            key={r.id}
-            onClick={() =>
-              api('/api/repos/' + r.id + '/connect', {})
-                .then(() => location.reload())
-                .catch((e) => alert(e.message))
-            }
-          >
-            {gh}
-            {r.name}
-            <Plus />
-          </Button>
-        ))}
+        {!!user?.repos.length && (
+          <>
+            <label>
+              GitHub repository
+              <select value={selected} onChange={(e) => choose(e.target.value)}>
+                <option value="">Select a repository</option>
+                {user.repos.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {!user.practice && (
+              <VerificationChoice value={method} onChange={setMethod} provider={user.provider} />
+            )}
+            {failure && (
+              <div role="alert" className="warn">
+                {failure}
+              </div>
+            )}
+            <Button primary disabled={!selected || pending} onClick={connect}>
+              {gh}Connect repository
+            </Button>
+          </>
+        )}
         {user && (
           <a className="btn" href={user.install}>
             Install the GitHub App <ExternalLink />
           </a>
         )}
-        <a className="btn primary" href="/auth/github">
+        <a className={user?.repos.length ? 'btn' : 'btn primary'} href="/auth/github">
           {gh}
           {user ? 'Refresh GitHub access' : 'Continue with GitHub'}
         </a>
@@ -230,7 +264,11 @@ function Shell() {
         setErr('')
       }
     } catch (e) {
-      if (e.status === 401) {
+      if (e.status === 403 || e.status === 404) {
+        setData(null)
+        setUser(null)
+        setErr('Repository access changed. Refresh GitHub access to continue.')
+      } else if (e.status === 401) {
         setUser(null)
         open(null)
       } else setErr('Connection interrupted. Retrying…')
@@ -308,6 +346,20 @@ function Shell() {
         <Logo />
         {err || <LoaderCircle className="spin" />}
       </div>
+    )
+  if (data.reviewOnly)
+    return (
+      <ReviewInbox
+        data={data}
+        user={user}
+        mutate={mutate}
+        busy={busy}
+        error={err}
+        signOut={() => api('/api/logout', {}).then(() => location.reload())}
+        connect={
+          <Login user={{ ...user, repos: user.repos.filter((r) => !user.connected.includes(r.id)) }} />
+        }
+      />
     )
   const { repo, pulls, agents, leases, events, jobs } = data
   const attention = pulls.filter(blocked)
@@ -488,6 +540,9 @@ function Shell() {
           </div>
           {page === 'Overview' ? (
             <>
+              {!user.demo &&
+                !user.practice &&
+                agents.filter((a) => !a.revoked && a.last_contact).length < 2 && <SetupProgress />}
               <Metrics />
               <MapPanel />
               <Pulls summary />
@@ -497,7 +552,10 @@ function Shell() {
           ) : page === 'Conflicts' ? (
             <Conflicts />
           ) : page === 'File leases' ? (
-            <Leases />
+            <div className="stack">
+              <Leases />
+              <WaitingList />
+            </div>
           ) : page === 'Agents' ? (
             <Agents />
           ) : page === 'Activity log' ? (
@@ -780,6 +838,48 @@ function Pulls({ summary }) {
     </section>
   )
 }
+function WaitingList() {
+  const { waiting, mutate, busy, setToast, repo } = useApp()
+  const [confirm, set] = useState(null)
+  return (
+    <section className="panel">
+      <div className="panelHead">
+        <h2>Waiting for files</h2>
+        <span className="count">{waiting.length}</span>
+      </div>
+      {waiting.map((w) => (
+        <div key={w.id} className="listitem">
+          <div>
+            <b>
+              {w.name} · #{w.issue}
+            </b>
+            <small>{w.paths.join(', ')}</small>
+            <small>
+              Wait expires in {remaining(w.expires)} · {w.ttl} min once reserved
+            </small>
+          </div>
+          <Button
+            className="btn end"
+            disabled={busy}
+            onClick={() => {
+              if (confirm !== w.id) return set(w.id)
+              mutate('/leases/' + w.id + '/cancel', {}, 'Waiting request cancelled').catch((e) =>
+                setToast(e.message),
+              )
+            }}
+          >
+            {confirm === w.id ? 'Confirm' : 'Cancel'}
+          </Button>
+        </div>
+      ))}
+      <p className="explain">
+        {repo.paused
+          ? 'Handoffs are paused. Waiting requests still expire.'
+          : 'When a file becomes available, Relay reserves it for the first eligible agent in line. Unrelated work can start immediately.'}
+      </p>
+    </section>
+  )
+}
 function Leases({ subset }) {
   const { leases, popup } = useApp()
   return (
@@ -809,8 +909,65 @@ function Leases({ subset }) {
     </section>
   )
 }
+function SetupProgress() {
+  const { agents, go, popup, repo } = useApp()
+  const active = agents.filter((a) => !a.revoked)
+  const checked = active.filter((a) => a.last_contact)
+  const missing = active.find((a) => !a.last_contact)
+  return (
+    <section className="panel pad stack">
+      <h2>Connect two agents to {repo.name}</h2>
+      <p>
+        {checked.length} of 2 agents have contacted Relay.{' '}
+        {missing
+          ? 'Open the setup instructions and test the key from the agent’s computer.'
+          : 'Give each worker its own key so Relay can tell them apart.'}
+      </p>
+      <div className="between">
+        <Button primary onClick={() => (missing ? popup('Agent details', missing) : popup('Add agent'))}>
+          {missing ? 'Set up ' + missing.name : 'Add agent'} <ArrowRight />
+        </Button>
+        <Button onClick={() => go('Agents')}>View agents</Button>
+      </div>
+    </section>
+  )
+}
+function AgentSetup({ id }) {
+  const { agents } = useApp()
+  const current = agents.find((a) => a.id === id)
+  return (
+    <>
+      <h3>
+        {current?.last_contact
+          ? 'Last contact ' + ago(current.last_contact)
+          : 'Waiting for first contact'}
+      </h3>
+      <p>
+        On the agent’s computer, install Node.js 24. Save the Relay adapter in a folder outside the code
+        repository.
+      </p>
+      <a className="btn" download href="/api/adapter">
+        <Download size={16} />
+        Download relay.js
+      </a>
+      <p>
+        In the agent’s secret settings, set RELAY_TOKEN to its key and RELAY_URL to {location.origin}.
+        Keep the key out of prompts and commits.
+      </p>
+      <p>
+        Run this in the adapter folder using the same environment. An empty list means the connection
+        worked and the agent has no assignments.
+      </p>
+      <CopyBox value="node relay.js status" />
+      <p>
+        For MCP, set the command to node and give it two arguments, the full path to relay.js and then
+        mcp. Call relay_status before editing.
+      </p>
+    </>
+  )
+}
 function Agents() {
-  const { agents, popup, leases, pulls } = useApp()
+  const { agents, popup, leases, pulls, user } = useApp()
   const list = agents.filter((a) => !a.revoked)
   return (
     <div className="agentGrid">
@@ -823,8 +980,14 @@ function Agents() {
               <ChevronRight />
             </div>
             <p>
-              {count ? 'Active' : 'Idle'} · {count} leases ·{' '}
-              {pulls.filter((p) => p.agent === a.name).length} open PRs
+              {user.demo
+                ? count
+                  ? 'Active'
+                  : 'Idle'
+                : a.last_contact
+                  ? 'Last contact ' + ago(a.last_contact)
+                  : 'Waiting for first contact'}{' '}
+              · {count} leases · {pulls.filter((p) => p.agent === a.name).length} open PRs
             </p>
           </button>
         )
@@ -876,6 +1039,16 @@ function SettingsPage() {
     [paused, toggle] = useState(repo.paused)
   return (
     <div className="stack narrow">
+      {!user.demo && !user.practice && (
+        <VerifySettings
+          key={repo.id}
+          repo={repo}
+          provider={user.provider}
+          mutate={mutate}
+          busy={busy}
+          setToast={setToast}
+        />
+      )}
       <section className="panel pad stack">
         <h2>Lease policy</h2>
         <label>
@@ -940,7 +1113,8 @@ function Guide() {
       <h2>3. Reserve work before editing</h2>
       <p>
         Create a lease for an issue and its files. A folder ending in / includes all files beneath it. If
-        someone else holds the issue or a path, wait for the lease to expire or choose another task.
+        someone else holds the issue or a path, select “Wait in line” or choose another task. Wait for a
+        branch and WORK status before editing.
       </p>
       <CopyBox value={'node bin/relay.js reserve 42 src/cart/ tests/cart.test.ts'} />
       <h2>4. Follow the branch instructions</h2>
@@ -995,6 +1169,7 @@ function WindowFrame({ type, item }) {
   )
 }
 function Content({ type, item }) {
+  const [method, setMethod] = useState('core')
   const {
     popup,
     open,
@@ -1136,15 +1311,13 @@ function Content({ type, item }) {
     case 'Connect repository':
       return (
         <>
-          <p>
-            Reviewing {item.name} sends issue text and open changes to the configured model provider.
-            Confirm you have permission to share this code.
-          </p>
+          <p>Choose a review method for {item.name}.</p>
+          <VerificationChoice value={method} onChange={setMethod} provider={user.provider} />
           {warning}
           <Button
             primary
             onClick={() =>
-              api('/api/repos/' + item.id + '/connect', {})
+              api('/api/repos/' + item.id + '/connect', policyBody(method, user.provider))
                 .then(() => {
                   localStorage.repo = item.id
                   location.reload()
@@ -1165,8 +1338,8 @@ function Content({ type, item }) {
           </p>
           <ol>
             <li>
-              Follow the deployment instructions in README.md to configure PostgreSQL, HTTPS and the
-              model endpoint.
+              Follow the deployment instructions in README.md to configure PostgreSQL and HTTPS. A model
+              endpoint is optional.
             </li>
             <li>
               Create a GitHub App with Checks write access and the webhook events listed in the README.
@@ -1205,7 +1378,10 @@ function Content({ type, item }) {
             <Workflow />
             Review jobs<span className="end">{jobs.length} queued or running</span>
           </div>
-          {!user.demo && (
+          {!user.demo && repo.verifier === 'core' && (
+            <p>Local checks and team review · No model calls</p>
+          )}
+          {!user.demo && repo.verifier !== 'core' && (
             <div className="listitem">
               <Bot />
               {user.practice ? 'Lesson reviews today (UTC)' : 'Model calls today (UTC)'}
@@ -1246,6 +1422,16 @@ function Content({ type, item }) {
           <CopyBox value={p.branch} />
           <h3>Verification report</h3>
           <p>{p.detail.reason}</p>
+          {warning}
+          <ReviewActions
+            key={p.detail.digest || p.num}
+            pull={p}
+            repo={repo}
+            user={user}
+            busy={busy}
+            change={change}
+            setToast={setToast}
+          />
           {p.detail.reused > 0 && (
             <p>
               Reused {p.detail.reused} unchanged {p.detail.reused === 1 ? 'comparison' : 'comparisons'}{' '}
@@ -1356,7 +1542,7 @@ function Content({ type, item }) {
       return (
         <>
           <Agent name={item.name} size={26} />
-          <p>Last lease activity {ago(item.seen)}</p>
+          {user.demo ? <p>Last lease activity {ago(item.seen)}</p> : <AgentSetup id={item.id} />}
           <Leases subset={leases.filter((l) => l.agent === item.id)} />
           {warning}
           {ask ? (
@@ -1384,9 +1570,13 @@ function Content({ type, item }) {
         <>
           <p>Save the key for {item.name} now. It will only appear once.</p>
           <CopyBox value={item.key} />
-          <p>
-            Set RELAY_TOKEN to this key and RELAY_URL to {location.origin} in the agent’s environment.
-          </p>
+          {user.demo ? (
+            <p>
+              Set RELAY_TOKEN to this key and RELAY_URL to {location.origin} in the agent’s environment.
+            </p>
+          ) : (
+            <AgentSetup id={item.id} />
+          )}
           <Button primary onClick={() => popup('New lease')}>
             Reserve files
           </Button>
@@ -1395,7 +1585,7 @@ function Content({ type, item }) {
   }
 }
 function Create({ agentMode }) {
-  const { agents, mutate, popup, repo, busy, user } = useApp()
+  const { agents, mutate, popup, repo, busy, go, setToast } = useApp()
   const [err, error] = useState(''),
     [conflict, set] = useState()
   const list = agents.filter((a) => !a.revoked)
@@ -1406,19 +1596,22 @@ function Create({ agentMode }) {
     const form = Object.fromEntries(new FormData(e.target))
     try {
       if (agentMode) return popup('Agent key', await mutate('/agents', form))
-      const { lease } = await mutate(
-        '/leases',
-        {
-          ...form,
-          issue: Number(form.issue),
-          ttl: Number(form.ttl),
-          paths: form.paths
-            .split(/[\n,]/)
-            .map((s) => s.trim())
-            .filter(Boolean),
-        },
-        'Files reserved',
-      )
+      const { lease, waiting } = await mutate('/leases', {
+        ...form,
+        wait: form.wait === 'on',
+        issue: Number(form.issue),
+        ttl: Number(form.ttl),
+        paths: form.paths
+          .split(/[\n,]/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+      })
+      if (waiting) {
+        go('File leases')
+        setToast('Waiting for files. Wait for a reservation before editing.')
+        return
+      }
+      setToast('Files reserved')
       popup('Lease details', { ...lease, name: list.find((a) => a.id === form.agent).name })
     } catch (e) {
       error(e.message)
@@ -1468,14 +1661,19 @@ function Create({ agentMode }) {
             Duration (minutes)
             <input type="number" name="ttl" required min="5" max="1440" defaultValue={repo.ttl} />
           </label>
+          <label className="check">
+            <input type="checkbox" name="wait" />
+            Wait in line if files are busy
+          </label>
+          <small>
+            Wait up to two hours. The reservation starts automatically when the files are free.
+          </small>
         </>
       )}
       {err && (
         <div className="warn" role="alert">
           {err}
-          {conflict && (
-            <div>Try again in {remaining(conflict.expires)} or choose a different scope.</div>
-          )}
+          {conflict && <div>Choose other files or select “Wait in line” and submit again.</div>}
         </div>
       )}
       <Button disabled={busy} primary>
