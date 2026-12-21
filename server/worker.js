@@ -17,6 +17,22 @@ const title = {
   Verifying: 'Checking changes',
 }
 const start = (call, sha) => call('/check-runs', 'POST', { name, head_sha: sha, status: 'in_progress' })
+// A fork may be readable even when its commit cannot accept a check. Keep its
+// patch in all comparisons without losing the other checks in this sync.
+async function publish(x, action) {
+  try {
+    return await action()
+  } catch (error) {
+    if (!x.fork || error.after > 0 || ![403, 404, 422].includes(error.http)) throw error
+    return null
+  }
+}
+const unpublished = {
+  status: 'Error',
+  signable: false,
+  reason:
+    'GitHub rejected the check on this fork. Check App permissions and commit availability, then use Recheck all.',
+}
 const finish = (call, id, status, detail) =>
   call('/check-runs/' + id, 'PATCH', {
     status: 'completed',
@@ -93,7 +109,7 @@ async function persist(db, r, x, status, detail) {
       pr.number,
       pr.head.sha,
       pr.title,
-      pr.head.ref,
+      x.fork ? (pr.head.repo?.id || 'deleted') + ':' + pr.head.ref : pr.head.ref,
       lease?.issue,
       lease?.name || pr.user?.login || 'GitHub',
       status,
@@ -109,6 +125,9 @@ async function persist(db, r, x, status, detail) {
     )
 }
 const same = (a, b) =>
+  a.number === b.number &&
+  a.head.repo?.id === b.head.repo?.id &&
+  a.user?.id === b.user?.id &&
   a.head.sha === b.head.sha &&
   a.base.sha === b.base.sha &&
   a.base.ref === b.base.ref &&
@@ -127,13 +146,23 @@ async function load(db, repo, call, j) {
     if (!same(pr, item) || pr.state !== 'open')
       throw Object.assign(new Error('PR changed'), { stale: true })
     const old = prior.find((x) => x.num === pr.number)
-    const lease = await db.one(
-      `select l.*,a.name,(l.released is null and l.expires>clock_timestamp()) active
+    // A ref in a different repository can have the same name as a local lease.
+    const fork = pr.head.repo?.id !== pr.base.repo.id
+    const lease = fork
+      ? null
+      : await db.one(
+          `select l.*,a.name,(l.released is null and l.expires>clock_timestamp()) active
   from leases l join agents a on a.id=l.agent where l.repo=$1 and l.branch=$2 and not a.revoked`,
-      [repo.id, pr.head.ref],
-    )
+          [repo.id, pr.head.ref],
+        )
     const authorized =
       !!lease && (lease.active || (old?.sha === pr.head.sha && old.detail.proof === lease.id))
+    // Reserved assignments never become ordinary contributions after expiry,
+    // revocation or a branch rename. The author type is not a trust boundary.
+    const reserved = Boolean(
+      lease || old?.detail.reserved || old?.detail.proof || /^relay\//i.test(pr.head.ref),
+    )
+    const contribution = Boolean(repo.mixed && !reserved)
     let issue
     if (lease) {
       try {
@@ -148,6 +177,9 @@ async function load(db, repo, call, j) {
         pr,
         lease,
         authorized,
+        fork,
+        reserved,
+        contribution,
         issue,
         old,
         ...patch,
@@ -163,6 +195,7 @@ async function assertHeads(call, all) {
     throw Object.assign(new Error('PR set changed'), { stale: true })
 }
 async function assertIssue(call, x) {
+  if (x.contribution) return
   // A maintainer can edit the acceptance criteria during a slow review.
   const issue = await call('/issues/' + x.lease.issue)
   if (
@@ -175,15 +208,21 @@ async function assertIssue(call, x) {
     throw Object.assign(new Error('Issue changed'), { stale: true })
 }
 function scopeFor(x, all, mode) {
-  return plan(
-    x,
-    all.filter((peer) => peer !== x),
-    mode === 'core',
-  )
+  const peers = all.filter((peer) => peer !== x)
+  if (mode === 'model') {
+    const local = plan(x, peers, true)
+    const remote = plan(
+      x,
+      peers.filter((p) => p.authorized),
+    )
+    // Bind the gate to every peer. A provider only receives reserved revisions.
+    return { ...local, remote, digest: fingerprint([local.digest, remote.digest]) }
+  }
+  return plan(x, peers, mode === 'core' || mode === 'contribution')
 }
 function assessment(x, all, repo, model) {
   const block = preflight(x, all)
-  const mode = model && !repo.verifier ? 'custom' : engine(repo)
+  const mode = x.contribution ? 'contribution' : model && !repo.verifier ? 'custom' : engine(repo)
   const scope = scopeFor(x, all, mode)
   const digest = fingerprint([
     'gate-v2',
@@ -192,6 +231,8 @@ function assessment(x, all, repo, model) {
     mode,
     repo.provider_id,
     repo.team_reviews,
+    repo.mixed,
+    x.reserved,
     x.pr.user?.id,
     block,
     x.lease?.id,
@@ -202,7 +243,7 @@ function assessment(x, all, repo, model) {
 
 async function verifyChange(db, j, repo, x, assessment, model) {
   const { scope, digest, mode } = assessment
-  if (mode === 'core') return coreVerdict(db, repo, x, scope, digest)
+  if (mode === 'core' || mode === 'contribution') return coreVerdict(db, repo, x, scope, digest)
   if (mode === 'model') {
     if (!repo.provider_id || repo.provider_id !== provider()?.id)
       return {
@@ -213,8 +254,18 @@ async function verifyChange(db, j, repo, x, assessment, model) {
     // Exact conflicts can be reported without sending any code to a provider.
     const local = localReview(x, scope.peers)
     if (local.conflicts) return local
+    if (scope.remote && scope.warning) return { status: 'Needs review', reason: scope.warning }
   }
-  return review(db, repo.id, scope, model, () => guard(db, j, repo))
+  const result = await review(db, repo.id, scope.remote || scope, model, () => guard(db, j, repo))
+  if (scope.remote && scope.peers.some((p) => !p.authorized)) {
+    return {
+      ...result,
+      reason:
+        result.reason +
+        ' Unreserved changes were compared locally for shared files and matching edits only.',
+    }
+  }
+  return result
 }
 
 export async function sync(db, j, repo, call, model) {
@@ -238,12 +289,15 @@ export async function sync(db, j, repo, call, model) {
     const check =
       x.old?.status === 'Verifying' && x.old.sha === x.pr.head.sha && x.old.detail.check
         ? { id: x.old.detail.check }
-        : await start(call, x.pr.head.sha)
+        : await publish(x, () => start(call, x.pr.head.sha))
     const detail = {
       digest,
       engine: mode,
+      contribution: x.contribution,
+      reserved: x.reserved,
+      fork: x.fork,
       author: x.pr.user?.id ? String(x.pr.user.id) : null,
-      check: check.id,
+      check: check?.id,
       proof: x.authorized ? x.lease.id : null,
       files: x.files.map((f) => f.filename),
       issueTitle: x.issue?.title,
@@ -294,8 +348,8 @@ export async function sync(db, j, repo, call, model) {
       let other = pending.get(peer)
       if (!other && peer.old?.status === 'Verified') {
         await guard(db, j, repo)
-        const check = await start(call, peer.pr.head.sha)
-        other = { x: peer, detail: { ...peer.old.detail, check: check.id } }
+        const check = await publish(peer, () => start(call, peer.pr.head.sha))
+        other = { x: peer, detail: { ...peer.old.detail, check: check?.id } }
         changed.push(other)
         pending.set(peer, other)
       }
@@ -321,7 +375,11 @@ export async function sync(db, j, repo, call, model) {
   for (const { x, detail } of changed) {
     if (detail.status === 'Verified') await assertIssue(call, x)
     await guard(db, j, repo)
-    await finish(call, detail.check, detail.status, detail)
+    if (
+      !detail.check ||
+      (await publish(x, () => finish(call, detail.check, detail.status, detail))) === null
+    )
+      Object.assign(detail, unpublished)
     await db.tx(async (t) => {
       await persist(t, repo, x, detail.status, detail)
       if (!x.hold) await recordReview(t, repo.id, x.pr, x.lease, detail.status)

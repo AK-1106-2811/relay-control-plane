@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS strikes (
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS verifier text CHECK(verifier IN ('core','model'));
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS provider_id text;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS team_reviews boolean not null default false;
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS mixed boolean not null default false;
 CREATE TABLE IF NOT EXISTS attestations (
  repo text references repos on delete cascade, num int, digest text not null,
  actor text not null, note text not null, created timestamptz not null default now(),

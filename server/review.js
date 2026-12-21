@@ -60,7 +60,12 @@ export function prepare(x) {
   x.bytes = size(x.description)
   x.requirement = issue && { number: issue.number, title: issue.title, body: issue.body }
   x.version = fingerprint([
-    'review-v1',
+    'review-v2',
+    pr.head.repo?.id,
+    pr.head.ref,
+    pr.user?.id,
+    pr.draft,
+    x.contribution,
     pr.head.sha,
     pr.base.sha,
     pr.base.ref,

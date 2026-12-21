@@ -989,6 +989,12 @@ body:has(dialog[open]) {
 .review-inbox :is(section, article, label, select, textarea) {
   min-width: 0;
 }
+.contribution-option p {
+  margin: 7px 0 0 23px;
+  font-size: 12px;
+  color: #50576e;
+  line-height: 1.5;
+}
 .verify-options {
   display: grid;
   padding: 0;

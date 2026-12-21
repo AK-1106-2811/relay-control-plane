@@ -1,61 +1,74 @@
 import React, { useState } from 'react'
 import { ShieldCheck, Bot, ClipboardCopy, ExternalLink } from 'lucide-react'
 
-export function VerificationChoice({ provider, value, onChange }) {
+export function VerificationChoice({ provider, value, onChange, mixed, onMixed }) {
   return (
-    <fieldset className="verify-options">
-      <legend>Who checks the work?</legend>
-      <label>
-        <input
-          type="radio"
-          name="verifier"
-          checked={value === 'core'}
-          onChange={() => onChange('core')}
-        />
-        <span>
-          <ShieldCheck size={17} />
-          Local checks and team review
-          <small>
-            Relay checks reservations, matching edits and shared files. A person confirms the
-            requirements. No code goes to a model.
-          </small>
-        </span>
-      </label>
-      <label>
-        <input
-          type="radio"
-          name="verifier"
-          disabled={!provider}
-          checked={value === 'model'}
-          onChange={() => onChange('model')}
-        />
-        <span>
-          <Bot size={17} />
-          AI-assisted review
-          <small>
-            {provider ? (
-              <>
-                {provider.name} at <b>{provider.origin}</b> receives open patches, PR descriptions,
-                titles and issue text to check requirements and compare behavior. Select only if your
-                team permits this.
-              </>
-            ) : (
-              'Your host has no model provider configured. An operator can enable this later.'
-            )}
-          </small>
-        </span>
-      </label>
-    </fieldset>
+    <>
+      <fieldset className="verify-options">
+        <legend>Who checks the work?</legend>
+        <label>
+          <input
+            type="radio"
+            name="verifier"
+            checked={value === 'core'}
+            onChange={() => onChange('core')}
+          />
+          <span>
+            <ShieldCheck size={17} />
+            Local checks and team review
+            <small>
+              Relay checks reservations, matching edits and shared files. A person confirms the
+              requirements. No code goes to a model.
+            </small>
+          </span>
+        </label>
+        <label>
+          <input
+            type="radio"
+            name="verifier"
+            disabled={!provider}
+            checked={value === 'model'}
+            onChange={() => onChange('model')}
+          />
+          <span>
+            <Bot size={17} />
+            AI-assisted review
+            <small>
+              {provider ? (
+                <>
+                  {provider.name} at <b>{provider.origin}</b> receives reserved patches, PR descriptions,
+                  titles and issue text to check requirements and compare behavior. Select only if your
+                  team permits this.
+                </>
+              ) : (
+                'Your host has no model provider configured. An operator can enable this later.'
+              )}
+            </small>
+          </span>
+        </label>
+      </fieldset>
+      <div className="contribution-option">
+        <label className="check">
+          <input type="checkbox" checked={mixed} onChange={(e) => onMixed(e.target.checked)} />
+          Accept pull requests without reservations
+        </label>
+        <p>
+          {mixed
+            ? 'Ordinary branches and forks use local checks. Someone other than the author must confirm the change. Relay branches still need a reservation.'
+            : 'Every pull request needs a Relay branch and an issue. Turn this on for teams that also accept regular GitHub contributions.'}
+        </p>
+      </div>
+    </>
   )
 }
 
-export const policyBody = (verifier, provider) =>
-  verifier === 'model' ? { verifier, providerId: provider?.id } : { verifier }
+export const policyBody = (verifier, provider, mixed) =>
+  verifier === 'model' ? { verifier, providerId: provider?.id, mixed } : { verifier, mixed }
 
 export function VerifySettings(props) {
   return (
     <>
-      <MethodSettings key={props.repo.verifier + props.repo.provider_id} {...props} />
+      <MethodSettings key={props.repo.verifier + props.repo.provider_id + props.repo.mixed} {...props} />
       <TeamSettings key={String(props.repo.team_reviews)} {...props} />
     </>
   )
@@ -63,6 +76,7 @@ export function VerifySettings(props) {
 function MethodSettings({ repo, provider, mutate, busy, setToast }) {
   const changed = repo.verifier === 'model' && (!provider || repo.provider_id !== provider.id)
   const [value, set] = useState(changed ? 'core' : repo.verifier)
+  const [mixed, setMixed] = useState(repo.mixed)
   return (
     <section className="panel pad stack">
       <h2>Repository verification</h2>
@@ -71,18 +85,24 @@ function MethodSettings({ repo, provider, mutate, busy, setToast }) {
           AI review is on hold. The configured provider changed. Choose a review method to continue.
         </p>
       )}
-      <VerificationChoice value={value} provider={provider} onChange={set} />
+      <VerificationChoice
+        value={value}
+        provider={provider}
+        onChange={set}
+        mixed={mixed}
+        onMixed={setMixed}
+      />
       <p>
         Changing how Relay reviews this repository clears existing confirmations and rechecks open pull
         requests.
       </p>
       <button
         className="btn primary"
-        disabled={busy || (!changed && value === repo.verifier)}
+        disabled={busy || (!changed && value === repo.verifier && mixed === repo.mixed)}
         onClick={() =>
           mutate(
             '/verifier',
-            policyBody(value, provider),
+            policyBody(value, provider, mixed),
             'Review method saved. Rechecking open changes.',
           ).catch((e) => setToast(e.message))
         }
@@ -241,10 +261,11 @@ export function ReviewActions({ pull, repo, user, busy, change, setToast, review
   const url = 'https://github.com/' + repo.name + '/pull/' + num
   const signable =
     status === 'Needs review' &&
-    d.engine === 'core' &&
+    (d.contribution
+      ? repo.mixed && d.engine === 'contribution'
+      : d.engine === 'core' && repo.verifier === 'core') &&
     !d.confirming &&
     d.signable &&
-    repo.verifier === 'core' &&
     !user.practice &&
     !user.demo
   const copy = async () => {
@@ -280,6 +301,12 @@ export function ReviewActions({ pull, repo, user, busy, change, setToast, review
   }
   return (
     <>
+      {d.contribution && (
+        <p className="review-proof">
+          {d.fork ? 'Fork' : 'Unreserved branch'} · Local review only. The pull request description and
+          tests define the intended change.
+        </p>
+      )}
       {d.confirming && (
         <p className="review-proof">Confirmation recorded. Waiting for Relay to recheck the revision.</p>
       )}
@@ -297,7 +324,9 @@ export function ReviewActions({ pull, repo, user, busy, change, setToast, review
           {a.message}
         </p>
       ))}
-      {signable && reviewer && (!d.author || d.author === user.userId) ? (
+      {signable &&
+      (reviewer || d.contribution) &&
+      (!d.author || !user.userId || d.author === user.userId) ? (
         <p>Ask another reviewer to confirm this pull request.</p>
       ) : (
         signable && (
@@ -317,8 +346,8 @@ export function ReviewActions({ pull, repo, user, busy, change, setToast, review
               />
             </label>
             <p>
-              Confirm only after checking the issue, tests and other proposals. Relay will recheck the
-              current revision before publishing a pass.
+              Confirm only after checking {d.contribution ? 'the stated purpose' : 'the issue'}, tests
+              and other proposals. Relay will recheck the current revision before publishing a pass.
             </p>
             <button
               className="btn primary"
@@ -336,7 +365,7 @@ export function ReviewActions({ pull, repo, user, busy, change, setToast, review
           </div>
         )
       )}
-      {!['Verified', 'Verifying'].includes(status) && (
+      {!d.contribution && !['Verified', 'Verifying'].includes(status) && (
         <button className="btn" onClick={copy}>
           <ClipboardCopy size={15} />
           Copy agent instructions

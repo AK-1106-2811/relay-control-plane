@@ -12,7 +12,7 @@ Each connected GitHub repository is a separate workspace with its own agents, re
 | --- | --- | --- |
 | What Relay checks | Reservation, issue reference, scope, shared files and matching edits | The same initial checks, plus model assessment of issue requirements and competing behavior |
 | Who checks whether the change solves the issue | A person inspects the diff and tests, then records a review note | The host's configured model evaluates each review batch |
-| Data sent to a model | None | Open patches, paths, PR titles and descriptions, and linked issue text |
+| Data sent to a model | None | Reserved patches, paths, PR titles and descriptions, and linked issue text |
 | What happens when the evidence is incomplete | The check stays red and confirmation is unavailable | The check stays red. Service failures retry automatically. |
 
 **Local** means processing on the Relay server. The server still reads GitHub data and writes checks. A shared file or identical set of changed lines can be a false positive. Local analysis can miss two different implementations of the same idea. Compare the proposals and run CI. Open **Pull requests → Needs review**, inspect the issue, files and other proposals on GitHub, enter a specific note, then choose **Confirm review and recheck**. Relay checks the revision again before publishing success. A change to the issue text, head, base, peer revisions or review policy requires another review. Administrators can review their own work. Use GitHub's independent review requirements for separation of duties.
@@ -55,7 +55,11 @@ The [product note](PRODUCT.md) explains what existing tools cover, the feature h
 
 ## Live deployment
 
-Use a test repository first. The current policy covers **every open PR** in a connected repository, including work by people. Each needs a unique lease branch and a single same-repository issue reference. Fork contributions cannot pass. This is best suited to teams controlling the whole repository.
+Use a test repository first. By default every PR needs a unique Relay branch and a single same-repository issue reference. For a repository with both agents and other contributors, select **Accept pull requests without reservations** at setup or in Settings.
+
+Ordinary branches and forks then go through local checks and require confirmation from someone other than the PR author, even an administrator. Review the description, changes, tests and other open proposals on GitHub. The setting applies to any ordinary branch, including a bot's. It cannot establish who actually wrote the code. Enforce reservations in agent runners. The `relay/` prefix and previously reserved PRs keep the stricter policy. Only an authorized reserved revision can enter the AI comparison. Unreserved peers are compared locally for shared paths and matching edits, which can miss behavioral conflicts.
+
+For forks, Relay follows PR events and checks the head commit in the base repository. [GitHub's Checks API](https://docs.github.com/en/rest/checks/runs) has limitations around fork associations. If GitHub rejects a fork check, Relay displays an error for that proposal and continues processing the others. Verify check visibility and branch protections with a real fork on your installation before enforcing this policy.
 
 ### 1. Provision the service
 

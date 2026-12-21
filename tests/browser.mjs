@@ -1,6 +1,6 @@
 import { chromium } from 'playwright-core'
 import assert from 'node:assert/strict'
-import { connect, hash } from '../server/db.js'
+import { connect, hash, enqueue } from '../server/db.js'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { application } from '../server/app.js'
@@ -110,6 +110,9 @@ try {
   await page.getByText('https://provider.example.org', { exact: true }).waitFor()
   assert.equal(await page.getByRole('radio', { name: /Local checks/ }).isChecked(), true)
   await page.getByLabel('GitHub repository').selectOption(repo.id)
+  const mixed = page.getByLabel('Accept pull requests without reservations')
+  assert.equal(await mixed.isChecked(), false)
+  await mixed.check()
   for (const width of [320, 390, 1280]) {
     await page.setViewportSize({ width, height: 940 })
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
@@ -118,6 +121,7 @@ try {
   }
   await page.getByRole('button', { name: /Connect repository/ }).click()
   await page.waitForSelector('.map')
+  assert.equal((await db.one("select mixed from repos where id='708'")).mixed, true)
   assert.equal((await db.one("select verifier from repos where id='708'")).verifier, 'core')
   await wait('Connect two agents to small-team/shop')
   await click('Add agent')
@@ -141,8 +145,8 @@ try {
   const checks = []
   const client = async () => async (path, method, data) => {
     if (path.startsWith('/pulls?')) return [pr]
-    if (path === '/pulls/42') return pr
-    if (path.startsWith('/pulls/42/files?'))
+    if (path === '/pulls/' + pr.number) return pr
+    if (path.startsWith('/pulls/' + pr.number + '/files?'))
       return [
         {
           filename: 'cart.js',
@@ -175,12 +179,16 @@ try {
   assert.equal((await db.one("select actor from attestations where repo='708'")).actor, 'sam')
   await checkReview('success')
   await click('Settings')
+  assert.equal(await mixed.isChecked(), true)
+  await mixed.uncheck()
   await ai.check()
   await click('Save review method')
   await wait('Review method saved. Rechecking open changes.')
   assert.equal((await db.one("select verifier from repos where id='708'")).verifier, 'model')
+  assert.equal((await db.one("select mixed from repos where id='708'")).mixed, false)
   assert.equal(await db.one("select actor from attestations where repo='708'"), undefined)
   await page.getByRole('radio', { name: /Local checks/ }).check()
+  await mixed.check()
   await click('Save review method')
   await page.getByRole('button', { name: 'Save review method', disabled: true }).waitFor()
   await page.getByLabel('Allow reviewers with GitHub write access').check()
@@ -203,6 +211,20 @@ try {
   await confirm.click()
   await wait('Confirmation recorded. Rechecking the revision.')
   assert.equal((await db.one("select actor from attestations where repo='708'")).actor, 'kim')
+  await checkReview('success')
+  // A new forked proposal has no agent, branch reservation or issue reference.
+  pr.head = { repo: { id: 709 }, ref: 'docs/fix', sha: 'fedcba4321' }
+  pr.number = 43
+  pr.title = 'Allow a discount code'
+  pr.body = 'Make discounts optional'
+  await enqueue(db, repo.id)
+  await checkReview('failure')
+  await page.reload()
+  await page.getByText(/Fork · Local review only/).waitFor()
+  await page.locator('article textarea').fill('Checked discounts and the empty input case.')
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/fork.png', fullPage: true })
+  await confirm.click()
+  await wait('Confirmation recorded. Rechecking the revision.')
   await checkReview('success')
   console.log('Repository setup, local confirmation, provider selection and policy change passed.')
   assert.deepEqual(errors, [])

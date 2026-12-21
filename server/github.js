@@ -165,7 +165,7 @@ export async function ingest(db, event, delivery, p) {
     const removed = p.repositories_removed?.map((r) => String(r.id)) || []
     if (['deleted', 'suspend'].includes(p.action) || removed.length) {
       const repos = await db.all(
-        'update repos set disabled=true,verifier=null,provider_id=null,team_reviews=false,version=version+1 where installation=$1 and ($2 or id=any($3::text[])) returning id',
+        'update repos set disabled=true,verifier=null,provider_id=null,team_reviews=false,mixed=false,version=version+1 where installation=$1 and ($2 or id=any($3::text[])) returning id',
         [installation, !removed.length, removed],
       )
       for (const repo of repos) {

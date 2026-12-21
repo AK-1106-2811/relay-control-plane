@@ -158,7 +158,7 @@ export function application(db, demo, receive = ingest) {
     if (req.repo.role === 'reviewer') {
       const { id, installation } = req.repo
       const repo = await db.one(
-        'select id,name,verifier from repos where id=$1 and installation=$2 and team_reviews and not disabled',
+        'select id,name,verifier,mixed from repos where id=$1 and installation=$2 and team_reviews and not disabled',
         [id, installation],
       )
       if (!repo || !req.user.userId || req.user.practice) fail(403, 'Team review is unavailable.')
@@ -172,7 +172,11 @@ export function application(db, demo, receive = ingest) {
       const match = /^\/reviews\/(\d+)\/confirm$/.exec(req.path)
       if (match && req.method === 'POST') {
         await db.tx((t) =>
-          attest(t, id, match[1], req.body, req.user.login, { installation, userId: req.user.userId }),
+          attest(t, id, match[1], req.body, req.user.login, {
+            reviewer: true,
+            installation,
+            userId: req.user.userId,
+          }),
         )
         return res.json({ ok: true })
       }
@@ -222,7 +226,9 @@ export function application(db, demo, receive = ingest) {
   })
   app.post('/api/repos/:repo/reviews/:num/confirm', async (req, res) => {
     if (demo || req.user.practice) fail(409, 'Manual confirmation requires a live repository.')
-    await db.tx((t) => attest(t, req.repo.id, req.params.num, req.body, req.user.login))
+    await db.tx((t) =>
+      attest(t, req.repo.id, req.params.num, req.body, req.user.login, { userId: req.user.userId }),
+    )
     res.json({ ok: true })
   })
   app.get('/api/repos/:repo/ruleset', async (req, res) => {

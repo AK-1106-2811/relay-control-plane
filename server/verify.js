@@ -44,14 +44,22 @@ export function evaluate(raw, peers) {
 export function preflight(target, all) {
   const { lease, files, issue, pr } = target
   if (target.hold) return target.hold.reason
-  if (!lease || !target.authorized)
+  if (!target.contribution && (!lease || !target.authorized))
     return 'No matching lease for this revision. Reserve the branch before submitting a change.'
-  if (pr.head.repo?.id !== pr.base.repo.id) return 'Cross-repository branches are not eligible.'
+  if (!target.contribution && pr.head.repo?.id !== pr.base.repo.id)
+    return 'Cross-repository branches are not eligible.'
   if (pr.draft) return 'Mark the pull request ready for review.'
   if (pr.mergeable === false)
     return 'GitHub reports a text conflict. Reconcile the base branch and submit a new revision.'
   if (all.some((x) => x !== target && x.pr.head.sha === pr.head.sha))
     return 'Multiple pull requests share a commit. Use a unique branch and commit.'
+  if (target.contribution) {
+    if (!pr.head.repo?.id || !pr.user?.id)
+      return 'The source repository or pull request author is unavailable.'
+    if (!target.complete)
+      return target.problem || 'A complete text patch is required for independent review.'
+    return
+  }
   if (!issue || issue.pull_request || issue.state !== 'open' || issue.number !== lease.issue)
     return 'Link an open issue in this repository.'
   const links = [

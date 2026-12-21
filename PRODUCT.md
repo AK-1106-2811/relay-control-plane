@@ -11,7 +11,7 @@ Relay is for small GitHub teams running two or more coding agents in the same re
 3. Blue opens a PR. Relay checks ownership, the linked issue, changed paths and competing proposals. Local mode asks a person to check behavior and tests. AI mode can compare different implementations with the issue requirements.
 4. After release, Gold receives a branch and a time-limited reservation. The runner must see `WORK` before editing. A change to the competing proposals prompts a fresh assessment.
 
-Try this first in a repository where all contributors can follow the reservation policy. The [deployment guide](README.md#live-deployment) covers the remaining limits around forks, large patches, connectivity and the merge queue.
+Start with a test repository and select whether ordinary branches and forks can request independent review. The [deployment guide](README.md#live-deployment) covers the remaining limits around forks, large patches, connectivity and the merge queue.
 
 ## What is already available?
 

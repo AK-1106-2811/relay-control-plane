@@ -175,13 +175,14 @@ function Button({ children, primary, ...props }) {
 }
 function Login({ user, error }) {
   const [method, setMethod] = useState('core')
+  const [mixed, setMixed] = useState(false)
   const [selected, choose] = useState('')
   const [failure, setFailure] = useState('')
   const [pending, setPending] = useState(false)
   async function connect() {
     setPending(true)
     try {
-      await api('/api/repos/' + selected + '/connect', policyBody(method, user.provider))
+      await api('/api/repos/' + selected + '/connect', policyBody(method, user.provider, mixed))
       localStorage.repo = selected
       location.reload()
     } catch (e) {
@@ -216,7 +217,13 @@ function Login({ user, error }) {
               </select>
             </label>
             {!user.practice && (
-              <VerificationChoice value={method} onChange={setMethod} provider={user.provider} />
+              <VerificationChoice
+                value={method}
+                onChange={setMethod}
+                provider={user.provider}
+                mixed={mixed}
+                onMixed={setMixed}
+              />
             )}
             {failure && (
               <div role="alert" className="warn">
@@ -1170,6 +1177,7 @@ function WindowFrame({ type, item }) {
 }
 function Content({ type, item }) {
   const [method, setMethod] = useState('core')
+  const [mixed, setMixed] = useState(false)
   const {
     popup,
     open,
@@ -1312,12 +1320,18 @@ function Content({ type, item }) {
       return (
         <>
           <p>Choose a review method for {item.name}.</p>
-          <VerificationChoice value={method} onChange={setMethod} provider={user.provider} />
+          <VerificationChoice
+            value={method}
+            onChange={setMethod}
+            provider={user.provider}
+            mixed={mixed}
+            onMixed={setMixed}
+          />
           {warning}
           <Button
             primary
             onClick={() =>
-              api('/api/repos/' + item.id + '/connect', policyBody(method, user.provider))
+              api('/api/repos/' + item.id + '/connect', policyBody(method, user.provider, mixed))
                 .then(() => {
                   localStorage.repo = item.id
                   location.reload()
@@ -1462,7 +1476,8 @@ function Content({ type, item }) {
           ))}
           <h3>{p.issue ? 'Issue #' + p.issue : 'No linked issue'}</h3>
           <p>
-            {p.detail.issueTitle} · {p.detail.peers} other open PRs in review
+            {p.detail.issueTitle && p.detail.issueTitle + ' · '}
+            {p.detail.peers} other open PRs in review
           </p>
           <h3>Files changed</h3>
           {p.detail.files.map((f) => (
@@ -1746,7 +1761,11 @@ function Conflicts() {
               ))}
             </div>
             <div className="between">
-              <p>Choose which agent should stop retrying.</p>
+              <p>
+                {pair.a.issue && pair.b.issue
+                  ? 'Choose which agent should stop retrying.'
+                  : 'Compare both changes and coordinate with the authors.'}
+              </p>
               <Button primary onClick={() => popup('Compare fixes', pair)}>
                 Compare fixes <ArrowRight />
               </Button>
@@ -1872,7 +1891,7 @@ function Comparison({ pair }) {
             #{p.num} · {p.title}
           </b>
           <small>
-            Issue #{p.issue} · {p.detail.files.length} files
+            {p.issue ? 'Issue #' + p.issue : 'No reservation'} · {p.detail.files.length} files
           </small>
         </button>
       ))}
@@ -1887,44 +1906,52 @@ function Comparison({ pair }) {
           <code key={f}>{f}</code>
         ))}
       </div>
-      {first && second && (
+      {!stop.issue ? (
+        <p>
+          Relay can only pause a reserved agent. Ask the author to revise or close #{stop.num} on GitHub.
+        </p>
+      ) : (
         <>
-          <label className="check">
-            <input type="checkbox" checked={link} onChange={(e) => toggle(e.target.checked)} />
-            Prevent this file pair from racing again
-          </label>
-          {link && (
+          {first && second && (
             <>
-              {[a, b].map((p) => (
-                <label key={p.num}>
-                  From #{p.num}
-                  <select
-                    value={p === a ? first : second}
-                    onChange={(e) => (p === a ? setFirst : setSecond)(e.target.value)}
-                  >
-                    {p.detail.files.map((f) => (
-                      <option key={f}>{f}</option>
-                    ))}
-                  </select>
-                </label>
-              ))}
-              {first === second && (
-                <p>Choose two different files. Identical paths are already protected.</p>
+              <label className="check">
+                <input type="checkbox" checked={link} onChange={(e) => toggle(e.target.checked)} />
+                Prevent this file pair from racing again
+              </label>
+              {link && (
+                <>
+                  {[a, b].map((p) => (
+                    <label key={p.num}>
+                      From #{p.num}
+                      <select
+                        value={p === a ? first : second}
+                        onChange={(e) => (p === a ? setFirst : setSecond)(e.target.value)}
+                      >
+                        {p.detail.files.map((f) => (
+                          <option key={f}>{f}</option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                  {first === second && (
+                    <p>Choose two different files. Identical paths are already protected.</p>
+                  )}
+                </>
               )}
             </>
           )}
+          <p>
+            Relay will stop renewals and tell the agent to pause on its next status check. Both PRs stay
+            open and must pass review on GitHub.
+          </p>
+          {err && <div className="warn">{err}</div>}
+          <Button disabled={busy || (link && first === second)} primary onClick={save}>
+            <Pause />
+            Pause #{stop.num}
+            {link ? ' and link files' : ''}
+          </Button>
         </>
       )}
-      <p>
-        Relay will stop renewals and tell the agent to pause on its next status check. Both PRs stay open
-        and must pass review on GitHub.
-      </p>
-      {err && <div className="warn">{err}</div>}
-      <Button disabled={busy || (link && first === second)} primary onClick={save}>
-        <Pause />
-        Pause #{stop.num}
-        {link ? ' and link files' : ''}
-      </Button>
     </>
   )
 }

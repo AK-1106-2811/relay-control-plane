@@ -17,25 +17,34 @@ export function engine(repo) {
   return repo.verifier || 'core'
 }
 export async function setVerifier(db, id, input, actor) {
-  const { verifier, providerId } = z
-    .object({ verifier: z.enum(['core', 'model']), providerId: z.string().optional() })
+  const { verifier, providerId, mixed } = z
+    .object({
+      verifier: z.enum(['core', 'model']),
+      providerId: z.string().optional(),
+      mixed: z.boolean().optional(),
+    })
     .strict()
     .parse(input)
-  await lock(db, id)
+  const current = await lock(db, id)
+  const allow = mixed ?? current.mixed
   const remote = verifier === 'model'
   if (remote && (!providerId || providerId !== provider()?.id))
     fail(409, 'No matching model provider. Reload and review the available provider.')
-  await db.all('update repos set verifier=$2,provider_id=$3 where id=$1', [
+  await db.all('update repos set verifier=$2,provider_id=$3,mixed=$4 where id=$1', [
     id,
     verifier,
     remote ? providerId : null,
+    allow,
   ])
   await db.all('delete from attestations where repo=$1', [id])
   await log(
     db,
     id,
     'policy',
-    actor + ' selected ' + (remote ? 'AI review via ' + provider().origin : 'local review'),
+    actor +
+      ' selected ' +
+      (remote ? 'AI review via ' + provider().origin : 'local review') +
+      (allow ? ' with independent review for unreserved changes' : ' for reserved branches only'),
   )
   await enqueue(db, id, 'sync', { force: true })
 }
@@ -149,7 +158,14 @@ export async function coreVerdict(db, repo, x, scope, digest) {
     'select actor, note, created from attestations where repo=$1 and num=$2 and digest=$3',
     [repo.id, x.pr.number, digest],
   )
-  if (!decision) return verdict
+  if (!decision)
+    return x.contribution
+      ? {
+          ...verdict,
+          reason:
+            'No Relay reservation. Someone other than the author must check the purpose, diff, tests and related proposals on GitHub.',
+        }
+      : verdict
   return {
     status: 'Verified',
     reason:
@@ -166,12 +182,11 @@ const approval = z
     note: z.string().trim().min(10).max(500),
   })
   .strict()
-export async function attest(db, id, num, input, actor, reviewer) {
+export async function attest(db, id, num, input, actor, { userId, installation, reviewer = false }) {
   const data = approval.parse(input)
   const repo = await lock(db, id)
-  if (reviewer && (!repo.team_reviews || repo.installation !== reviewer.installation))
+  if (reviewer && (!repo.team_reviews || repo.installation !== installation))
     fail(403, 'Team review is unavailable.')
-  if (engine(repo) !== 'core') fail(409, 'The verification policy changed. Refresh the review.')
   const p = await db.one('select * from pulls where repo=$1 and num=$2 for update', [
     id,
     z.coerce.number().int().positive().parse(num),
@@ -181,11 +196,16 @@ export async function attest(db, id, num, input, actor, reviewer) {
     p.status !== 'Needs review' ||
     p.detail.confirming ||
     !p.detail.signable ||
-    p.detail.engine !== 'core' ||
+    (p.detail.contribution
+      ? !repo.mixed || p.detail.engine !== 'contribution'
+      : engine(repo) !== 'core' || p.detail.engine !== 'core') ||
     data.digest !== p.detail.digest
   )
     fail(409, 'This review cannot be approved. Refresh and inspect the latest revision.')
-  if (reviewer && (!reviewer.userId || !p.detail.author || p.detail.author === reviewer.userId))
+  if (
+    (reviewer || p.detail.contribution) &&
+    (!userId || !p.detail.author || p.detail.author === String(userId))
+  )
     fail(403, 'An independent reviewer is required for this pull request.')
   if (await db.one('select 1 from jobs where repo=$1 and target=$2', [id, 'sync']))
     fail(409, 'A review is pending. Wait for the latest result.')
