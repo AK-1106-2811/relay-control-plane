@@ -151,7 +151,16 @@ function TeamSettings({ repo, mutate, busy, setToast }) {
   )
 }
 
-export function ReviewInbox({ data, user, mutate, busy, signOut, connect, error, subscriptions }) {
+export function ReviewInbox({
+  data,
+  user,
+  mutate,
+  busy,
+  sessionControls,
+  connect,
+  error,
+  subscriptions,
+}) {
   const { repo, pulls } = data
   const [notice, show] = useState('')
   const [adding, add] = useState(false)
@@ -176,11 +185,9 @@ export function ReviewInbox({ data, user, mutate, busy, signOut, connect, error,
     )
   return (
     <div className="review-inbox stack">
-      <div className="between">
+      <div className="between review-header">
         <h1>Team reviews</h1>
-        <button className="btn" onClick={signOut}>
-          Sign out
-        </button>
+        {sessionControls}
       </div>
       <section className="panel pad stack">
         <label>

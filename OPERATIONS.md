@@ -6,6 +6,14 @@ Use a separate GitHub App, database and web service. Never copy customer data or
 
 Visit `/setup`, register a private [GitHub App](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest) as the configured owner and install it only on an isolated test repository. Sign in and select local checks. Verify reservation, rejection, review, release, retry, removal and reinstallation. Only the owner can sign in here. Use a separately approved multi-user environment for team acceptance tests. [Render free instances](https://render.com/docs/free) can sleep and share a monthly pool of hours. A sleeping service can delay webhooks. Do not rely on it for production enforcement.
 
+## Sign-in checks
+
+Use a test account on a trusted host. Check the GitHub App callback against the exact HTTPS origin and `/auth/callback`. Exclude OAuth query strings, cookies and authorization headers from proxy logs and error reports. Do not paste a callback URL into a ticket. A deployment switching to PKCE requires anyone halfway through sign-in to restart it.
+
+1. Sign in with two separate browser profiles. Sign out of one. The second should still open the workspace. Sign in again and choose **Sign out everywhere**. Both profiles should return to sign-in on their next authenticated request. Confirm an unrelated account and an agent still work.
+2. With a disposable user, revoke personal authorization in GitHub. Check delivery of `github_app_authorization` with action `revoked`. Confirm the user loses access on the next request and the installation remains connected. A failed delivery delays this protection. Check webhook failures and redeliver the event. Sessions expire after 15 minutes.
+3. If the browser reports a dangerous site, stop sign-in and return to safety. Preserve the origin, path and time without query parameters. Check the deployed commit, service owner and redirect configuration. Review [Google Search Console security findings](https://support.google.com/webmasters/answer/9044101) for the verified property. Address any reported issues and follow Google's review process. Resume only after the warning clears. Passing application tests alone cannot establish browser safety.
+
 ## Production signals
 
 Run `server/index.js` in live mode with the settings in the README. Remote [PostgreSQL connections](https://node-postgres.com/features/ssl) require `sslmode=verify-full`. Keep the previous release and its compatible settings available before rollout. Start with a single canary instance.

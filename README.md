@@ -91,6 +91,10 @@ Follow [GitHub's registration guide](https://docs.github.com/en/apps/creating-gi
 
 The private key can contain real newlines or escaped `\n` sequences. Install the app on selected repositories. Sign in with GitHub as an administrator and connect the intended repository. Relay lists non-archived repositories where the GitHub user token reports admin permission. The session expires after 15 minutes. Sign in again after changing installations. No user OAuth access token is stored.
 
+**Sign-in and account access.** Relay uses [GitHub's web flow with PKCE](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app). Start and finish in the same browser within ten minutes. If you start again in another tab, finish the newest attempt. A cancelled or expired link brings you back to Relay with a message. Successful sign-in replaces that browser's previous session.
+
+Use **Sign out** for this browser. **Sign out everywhere** also ends other Relay sessions and pending sign-ins for your GitHub identity. These controls are available during repository setup, in the administrator account menu and in the team review inbox. Relay also handles the signed [GitHub App authorization revocation event](https://docs.github.com/en/webhooks/webhook-events-and-payloads#github_app_authorization). Personal sign-out leaves other members, agent keys, installations and subscriptions alone. To stop a particular agent, revoke its key under **Agents**.
+
 ### 3. Connect workers
 
 Use **Agents → Add agent** once per independent worker. Supply the key through a secret manager. Follow [AGENTS-GUIDE.md](AGENTS-GUIDE.md) for the CLI, MCP and HTTP contract. Keep agents on isolated branches or separate worktrees. For a real pre-write stop, have the runner require a successful reservation and check status before editing. The API cannot prevent a program that ignores it from writing local files.

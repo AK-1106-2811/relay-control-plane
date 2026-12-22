@@ -1,0 +1,210 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { application } from '../server/app.js'
+import { connect, hash } from './database.js'
+import { maintain } from '../server/worker.js'
+
+async function fixture(t) {
+  const db = await connect()
+  Object.assign(process.env, {
+    ORIGIN: 'https://relay.example.org',
+    GH_CLIENT_ID: 'fixture-app',
+    GH_CLIENT_SECRET: 'fixture-secret',
+    GH_WEBHOOK_SECRET: 'fixture-hook',
+    RELAY_OWNER_ID: '',
+    RELAY_REPO_ID: '',
+    PRACTICE_BRANCH: '',
+  })
+  const server = application(db, false, undefined, null).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(async () => {
+    server.close()
+    await db.close()
+  })
+  const local = globalThis.fetch
+  const base = 'http://127.0.0.1:' + server.address().port
+  const read = (path, cookie = '', opts = {}) =>
+    local(base + path, {
+      redirect: 'manual',
+      ...opts,
+      headers: { cookie, ...opts.headers },
+    })
+  const admin = { login: 'sam', id: 21 }
+  const calls = []
+  const fake = { admin, ok: true }
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url)
+    if (path.origin === 'https://github.com' && path.pathname === '/login/oauth/access_token') {
+      calls.push(JSON.parse(options.body))
+      if (fake.beforeToken) await fake.beforeToken()
+      return fake.ok
+        ? Response.json({ access_token: 'fixture-token' })
+        : Response.json({ error: 'bad_verification_code' })
+    }
+    assert.equal(path.origin, 'https://api.github.com')
+    assert.equal(options.headers.authorization, 'Bearer fixture-token')
+    if (path.pathname === '/user') return Response.json(admin)
+    if (path.pathname === '/user/installations') return Response.json({ installations: [{ id: 40 }] })
+    assert.equal(path.pathname, '/user/installations/40/repositories')
+    return Response.json({
+      repositories: [
+        { id: 8, full_name: 'org/a', default_branch: 'main', permissions: { admin: true } },
+        { id: 9, full_name: 'org/b', default_branch: 'main', permissions: { push: true } },
+        { id: 10, full_name: 'org/c', permissions: { pull: true } },
+      ],
+    })
+  })
+  async function start() {
+    const response = await read('/auth/github')
+    assert.equal(response.status, 302)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    const authorize = new URL(response.headers.get('location'))
+    assert.equal(authorize.origin + authorize.pathname, 'https://github.com/login/oauth/authorize')
+    const cookie = response.headers.get('set-cookie')
+    for (const flag of ['HttpOnly', 'Secure', 'SameSite=Lax', 'Path=/', 'Max-Age=600'])
+      assert.ok(cookie.includes(flag))
+    const proof = cookie.split(';')[0]
+    assert.match(proof, /^__Host-relay-login=[a-zA-Z0-9_-]{43}$/)
+    const verifier = proof.split('=')[1]
+    const params = authorize.searchParams
+    assert.equal(params.get('redirect_uri'), 'https://relay.example.org/auth/callback')
+    assert.equal(params.get('code_challenge_method'), 'S256')
+    assert.equal(params.get('code_challenge'), createHash('sha256').update(verifier).digest('base64url'))
+    assert.ok(!authorize.href.includes(verifier))
+    const state = params.get('state')
+    const path = '/auth/callback?state=' + state
+    return {
+      proof,
+      verifier,
+      state,
+      path,
+      finish: (cookie = proof) => read(path + '&code=sample', cookie),
+    }
+  }
+  async function login() {
+    const result = await (await start()).finish()
+    assert.equal(result.headers.get('location'), '/')
+    assert.equal(result.status, 303)
+    const cookie = result.headers.getSetCookie().find((x) => x.startsWith('sid='))
+    for (const flag of ['HttpOnly', 'Secure', 'SameSite=Lax', 'Max-Age=900'])
+      assert.ok(cookie.includes(flag))
+    return cookie.split(';')[0]
+  }
+  async function revoke(delivery = randomUUID(), signed = true) {
+    const body = JSON.stringify({ action: 'revoked', sender: { id: 21 } })
+    return read('/webhooks/github', '', {
+      method: 'POST',
+      body,
+      headers: {
+        'content-type': 'application/json',
+        'x-github-event': 'github_app_authorization',
+        'x-github-delivery': delivery,
+        'x-hub-signature-256':
+          'sha256=' +
+          createHmac('sha256', signed ? 'fixture-hook' : 'wrong')
+            .update(body)
+            .digest('hex'),
+      },
+    })
+  }
+  const logout = (cookie, body) =>
+    read('/api/logout', cookie, {
+      method: 'POST',
+      headers: { origin: process.env.ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  return { db, read, start, login, calls, fake, logout, revoke }
+}
+
+test('GitHub login binds the browser proof to a single attempt and rotates the old session', async (t) => {
+  const { read, start, login, calls, db } = await fixture(t)
+  const old = await login()
+  const first = await start(),
+    next = await start()
+  assert.equal((await first.finish(next.proof)).headers.get('location'), '/?signin=expired')
+  assert.equal((await next.finish('')).headers.get('location'), '/?signin=expired')
+  assert.equal(calls.length, 1)
+  const res = await next.finish(next.proof + '; ' + old)
+  assert.equal(res.headers.get('location'), '/')
+  assert.equal(calls[1].code_verifier, next.verifier)
+  assert.equal(calls[1].redirect_uri, 'https://relay.example.org/auth/callback')
+  assert.equal((await next.finish()).headers.get('location'), '/?signin=expired')
+  assert.equal(calls.length, 2)
+  assert.equal((await read('/api/me', old)).status, 401)
+  const sid = res.headers
+    .getSetCookie()
+    .find((x) => x.startsWith('sid='))
+    .split(';')[0]
+  const profile = await (await read('/api/me', sid)).json()
+  assert.equal(profile.login, 'sam')
+  assert.deepEqual(
+    profile.repos.map((r) => r.name),
+    ['org/a'],
+  )
+  const stored = await db.one('select * from sessions')
+  assert.equal(stored.id, hash(sid.slice(4)))
+  assert.deepEqual(
+    stored.profile.repos.map((r) => r.role),
+    ['admin', 'reviewer'],
+  )
+  for (const secret of [next.verifier, 'fixture-token', 'fixture-secret', next.state])
+    assert.ok(!JSON.stringify(stored).includes(secret))
+})
+
+test('failed, cancelled, restricted and expired sign-ins return fixed messages without a session', async (t) => {
+  const { start, read, fake, calls, db } = await fixture(t)
+  const first = await start()
+  const denied = await read(first.path + '&error=access_denied&error_description=private', first.proof)
+  assert.equal(denied.headers.get('location'), '/?signin=cancelled')
+  assert.equal((await first.finish()).headers.get('location'), '/?signin=expired')
+  const stale = await start()
+  await db.all("update login_attempts set started=now()-interval '11 minutes'")
+  assert.equal((await stale.finish()).headers.get('location'), '/?signin=expired')
+  assert.equal(calls.length, 0)
+  fake.ok = false
+  assert.equal((await (await start()).finish()).headers.get('location'), '/?signin=expired')
+  fake.ok = true
+  process.env.RELAY_OWNER_ID = '42'
+  assert.equal((await (await start()).finish()).headers.get('location'), '/?signin=restricted')
+  await maintain(db)
+  assert.equal((await db.all('select * from login_attempts')).length, 0)
+  assert.equal((await db.all('select * from sessions')).length, 0)
+})
+
+test('sign out everywhere closes only this user’s sessions and pending sign-ins', async (t) => {
+  const { login, read, logout, fake, start } = await fixture(t)
+  const a = await login(),
+    b = await login()
+  fake.admin.id = 32
+  const other = await login()
+  fake.admin.id = 21
+  assert.equal((await logout(a, {})).status, 200)
+  assert.equal((await read('/api/me', a)).status, 401)
+  assert.equal((await read('/api/me', b)).status, 200)
+  const c = await login(),
+    pending = await start()
+  assert.equal((await logout(b, { everywhere: true, userId: '32' })).status, 400)
+  assert.equal((await logout(b, { everywhere: true })).status, 200)
+  for (const key of [b, c]) assert.equal((await read('/api/me', key)).status, 401)
+  assert.equal((await read('/api/me', other)).status, 200)
+  assert.equal((await pending.finish()).headers.get('location'), '/?signin=expired')
+  assert.equal((await read('/api/me', await login())).status, 200)
+})
+
+test('a signed GitHub revocation also stops an in-flight callback and duplicate deliveries are harmless', async (t) => {
+  const { login, read, revoke, fake, start } = await fixture(t)
+  const a = await login()
+  const delivery = randomUUID()
+  assert.equal((await revoke(delivery, false)).status, 401)
+  assert.equal((await read('/api/me', a)).status, 200)
+  fake.beforeToken = async () =>
+    assert.deepEqual(await (await revoke(delivery)).json(), { result: 'revoked' })
+  assert.equal((await (await start()).finish()).headers.get('location'), '/?signin=expired')
+  assert.equal((await read('/api/me', a)).status, 401)
+  delete fake.beforeToken
+  const b = await login()
+  assert.deepEqual(await (await revoke(delivery)).json(), { result: 'duplicate' })
+  assert.equal((await read('/api/me', b)).status, 200)
+})

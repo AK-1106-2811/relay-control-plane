@@ -70,6 +70,14 @@ CREATE INDEX IF NOT EXISTS expired_windows ON request_windows(expires);
 CREATE TABLE IF NOT EXISTS sessions (
  id text primary key, profile jsonb, expires timestamptz not null
 );
+CREATE INDEX IF NOT EXISTS sessions_by_user ON sessions ((profile->>'userId'));
+CREATE TABLE IF NOT EXISTS login_attempts (
+ id text primary key, proof text not null, started timestamptz not null default clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS login_attempts_by_time ON login_attempts(started);
+CREATE TABLE IF NOT EXISTS session_revocations (
+ user_id text primary key, revoked_at timestamptz not null
+);
 
 CREATE TABLE IF NOT EXISTS rules (
  id uuid primary key, repo text references repos on delete cascade,

@@ -174,6 +174,63 @@ function Button({ children, primary, ...props }) {
     </button>
   )
 }
+const signInMessages = new Map([
+  ['expired', 'This sign-in link expired or was already used. Start again from this tab.'],
+  ['cancelled', 'You cancelled GitHub sign-in. You can try again when you’re ready.'],
+  ['restricted', 'This workspace is private. Sign in with the GitHub account that owns the workspace.'],
+  ['unavailable', 'Relay could not finish signing you in. Wait a moment and try again.'],
+])
+function SessionControls({ user }) {
+  const [confirm, setConfirm] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  if (user.demo || (user.practice && !user.hosted)) return null
+  async function logout(everywhere) {
+    setPending(true)
+    try {
+      await api('/api/logout', { everywhere })
+      location.replace('/')
+    } catch (e) {
+      if (e.status === 401) return location.replace('/')
+      setError('Could not confirm sign-out. Check your connection and try again.')
+      setPending(false)
+    }
+  }
+  return (
+    <div className="session-actions">
+      {confirm ? (
+        <>
+          <p>
+            Sign @{user.login} out of Relay on all devices, including this one? Connected agents will
+            keep working.
+          </p>
+          <Button primary disabled={pending} onClick={() => logout(true)}>
+            Confirm sign out everywhere
+          </Button>
+          <Button disabled={pending} onClick={() => setConfirm(false)}>
+            Cancel
+          </Button>
+        </>
+      ) : (
+        <>
+          <Button disabled={pending} onClick={() => logout(false)}>
+            Sign out
+          </Button>
+          {user.userId && (
+            <Button disabled={pending} onClick={() => setConfirm(true)}>
+              Sign out everywhere
+            </Button>
+          )}
+        </>
+      )}
+      {error && (
+        <p role="alert" className="warn">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
 function Login({ user, error }) {
   const [method, setMethod] = useState('core')
   const [mixed, setMixed] = useState(false)
@@ -197,13 +254,17 @@ function Login({ user, error }) {
       <section className="panel">
         <Logo />
         <h1>{user ? 'Connect a repository' : 'Keep coding agents in sync'}</h1>
+        {error && (
+          <div role="alert" className="warn">
+            {error}
+          </div>
+        )}
         <p>
-          {error ||
-            (!user
-              ? 'Reserve files, catch duplicate fixes and check each pull request against its issue.'
-              : user.practice
-                ? 'Install the app on your training repository, then refresh GitHub access. The Git lesson verifier runs without an external model.'
-                : 'Choose a GitHub repository you administer. Each repository has its own agents, reservations and review policy.')}
+          {!user
+            ? 'Reserve files, catch duplicate fixes and check each pull request against its issue.'
+            : user.practice
+              ? 'Install the app on your training repository, then refresh GitHub access. The Git lesson verifier runs without an external model.'
+              : 'Choose a GitHub repository you administer. Each repository has its own agents, reservations and review policy.'}
         </p>
         {!!user?.repos.length && (
           <>
@@ -248,6 +309,16 @@ function Login({ user, error }) {
           {gh}
           {user ? 'Refresh GitHub access' : 'Continue with GitHub'}
         </a>
+        {user ? (
+          <>
+            <small>Signed in as @{user.login}</small>
+            <SessionControls user={user} />
+          </>
+        ) : (
+          <small>
+            Sign in on github.com. Relay will never ask for your GitHub password or a verification code.
+          </small>
+        )}
       </section>
     </div>
   )
@@ -275,20 +346,30 @@ function Shell() {
         setErr('')
       }
     } catch (e) {
-      if (e.status === 403 || e.status === 404) {
+      if (seq.current !== n) return
+      if ([401, 403, 404].includes(e.status)) {
+        setId(undefined)
         setData(null)
         setUser(null)
-        setErr('Repository access changed. Refresh GitHub access to continue.')
-      } else if (e.status === 401) {
-        setUser(null)
         open(null)
+        setErr(
+          e.status === 401
+            ? 'Your Relay session ended. Sign in again to continue.'
+            : 'Repository access changed. Refresh GitHub access to continue.',
+        )
       } else setErr('Connection interrupted. Retrying…')
     }
   }
   useEffect(() => {
+    const result = signInMessages.get(new URLSearchParams(location.search).get('signin'))
+    if (result) history.replaceState(null, '', '/')
     api('/api/me')
       .then((u) => {
         setUser(u)
+        if (result) {
+          setToast(result + ' Still signed in as @' + u.login + '.')
+          if (!u.connected.length) setErr(result)
+        }
         const returning = new URLSearchParams(location.search).get('billing')
         if (returning && u.connected.includes(returning)) {
           localStorage.repo = returning
@@ -298,7 +379,8 @@ function Shell() {
       })
       .catch((e) => {
         setUser(null)
-        if (e.status !== 401) setErr(e.message)
+        if (result) setErr(result)
+        else if (e.status !== 401) setErr(e.message)
       })
   }, [])
   useEffect(() => {
@@ -371,8 +453,8 @@ function Shell() {
         user={user}
         mutate={mutate}
         busy={busy}
-        error={err}
-        signOut={() => api('/api/logout', {}).then(() => location.reload())}
+        error={err || toast}
+        sessionControls={<SessionControls user={user} />}
         connect={
           <Login user={{ ...user, repos: user.repos.filter((r) => !user.connected.includes(r.id)) }} />
         }
@@ -1292,11 +1374,7 @@ function Content({ type, item }) {
           <p>Repository administrator · {user.demo ? 'Demo workspace' : 'GitHub'}</p>
           <Subscriptions api={api} user={user} />
           <Button onClick={() => go('Settings')}>Settings</Button>
-          {!user.demo && (!user.practice || user.hosted) && (
-            <Button onClick={() => api('/api/logout', {}).then(() => location.reload())}>
-              Sign out
-            </Button>
-          )}
+          <SessionControls user={user} />
         </>
       )
     case 'Repositories':

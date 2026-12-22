@@ -980,6 +980,25 @@ body:has(dialog[open]) {
   padding: 0;
   height: 44px;
 }
+.session-actions,
+.review-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.session-actions {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.session-actions p {
+  width: 100%;
+}
+.session-actions .btn {
+  white-space: normal;
+  height: auto;
+  min-height: 40px;
+}
 .review-inbox {
   width: min(760px, calc(100% - 32px));
   margin: 32px auto;

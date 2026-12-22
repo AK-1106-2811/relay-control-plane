@@ -7,9 +7,10 @@ import { RequestStore } from './rate.js'
 import { operations } from './operations.js'
 import { z } from 'zod'
 import { resolve } from 'node:path'
-import { token, hash, fail, enqueue, lock, log } from './db.js'
+import { hash, fail, enqueue, lock, log } from './db.js'
+import { signInRoutes } from './sessions.js'
 import { addAgent, reserve, release, snapshot, revoke, duration, cancelWait, handoff } from './leases.js'
-import { signature, signIn, register, ingest, appClient } from './github.js'
+import { signature, revokeSessions, register, ingest, appClient } from './github.js'
 import { template, inspectBranch } from './protection.js'
 import { attest, engine, provider, setVerifier } from './core.js'
 import { billingClient, accounts, checkout, billingWebhook, portal, refreshBilling } from './billing.js'
@@ -84,46 +85,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     }
     next()
   })
-  app.get('/auth/github', (req, res) => {
-    if (demo) return res.redirect('/')
-    const state = token()
-    res.cookie('state', state, { ...cookie, maxAge: 600000 })
-    res.redirect(
-      'https://github.com/login/oauth/authorize?' +
-        new URLSearchParams({
-          client_id: env.GH_CLIENT_ID,
-          redirect_uri: origin + '/auth/callback',
-          state,
-        }),
-    )
-  })
-  app.get('/auth/callback', async (req, res) => {
-    if (
-      demo ||
-      !req.query.state ||
-      req.query.state !== req.cookies.state ||
-      typeof req.query.code !== 'string'
-    )
-      fail(403, 'Invalid sign-in state')
-    res.clearCookie('state', cookie)
-    const user = await signIn(req.query.code)
-    if (env.PRACTICE_BRANCH && env.RELAY_REPO_ID && env.RELAY_OWNER_ID) {
-      user.practice = env.PRACTICE_BRANCH
-      user.hosted = true
-      const r = user.repos.find((x) => x.id === env.RELAY_REPO_ID)
-      if (r)
-        await db.tx(async (t) => {
-          await register(t, r)
-          await enqueue(t, r.id)
-        })
-    }
-    const sid = token()
-    await db.all("insert into sessions values($1,$2,now()+interval '15 minutes')", [
-      hash(sid),
-      JSON.stringify(user),
-    ])
-    res.cookie('sid', sid, { ...cookie, maxAge: 900000 }).redirect('/')
-  })
+  signInRoutes(app, db, demo, origin, cookie)
   app.use('/api', async (req, res, next) => {
     req.sessionId = hash(req.cookies.sid || '')
     const profile = demo
@@ -178,7 +140,11 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
       res.json(await portal(db, stripe, req.params.id, req.user))
     })
   app.post('/api/logout', async (req, res) => {
-    await db.all('delete from sessions where id=$1', [hash(req.cookies.sid || '')])
+    const { everywhere } = z.object({ everywhere: z.boolean().optional() }).strict().parse(req.body)
+    if (everywhere) {
+      if (demo || !req.user.userId) fail(403, 'A GitHub account is required.')
+      await db.tx((t) => revokeSessions(t, req.user.userId))
+    } else await db.all('delete from sessions where id=$1', [req.sessionId])
     res.clearCookie('sid', cookie).json({ ok: true })
   })
   app.use('/api/repos/:repo', async (req, res, next) => {

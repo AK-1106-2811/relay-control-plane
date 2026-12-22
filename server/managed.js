@@ -171,7 +171,7 @@ export async function serve({ staging = false } = {}) {
       return
     }
     inner = application(db, false, async (t, event, delivery, p) => {
-      if (event === 'installation' || event === 'installation_repositories')
+      if (['installation', 'installation_repositories', 'github_app_authorization'].includes(event))
         return ingest(t, event, delivery, p)
       if (String(p.repository?.id) !== repo || !['pull_request', 'issues', 'check_run'].includes(event))
         return 'ignored'

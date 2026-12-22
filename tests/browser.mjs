@@ -99,6 +99,13 @@ try {
   })
   // The fixture cannot contact Stripe. Exercise the same paid-plan UI a hosted admin sees.
   live.on('request', application(db, false, undefined, {}))
+  await page.goto(origin + '/?signin=cancelled')
+  await page.getByRole('alert').filter({ hasText: 'You cancelled GitHub sign-in' }).waitFor()
+  assert.equal(page.url(), origin + '/')
+  assert.equal(
+    await page.getByRole('link', { name: 'Continue with GitHub' }).getAttribute('href'),
+    '/auth/github',
+  )
   const repo = { id: '708', installation: '77', name: 'small-team/shop', branch: 'main' }
   await db.all("insert into sessions values($1,$2,now()+interval '15 minutes')", [
     hash('browser'),
@@ -106,6 +113,9 @@ try {
   ])
   await page.context().addCookies([{ name: 'sid', value: 'browser', url: origin }])
   await page.goto(origin)
+  await wait('Signed in as @sam')
+  await click('Sign out everywhere')
+  await click('Cancel')
   const ai = page.getByRole('radio', { name: /AI-assisted review/ })
   await ai.waitFor()
   assert.equal(await ai.isDisabled(), true)
@@ -260,6 +270,10 @@ try {
     assert.equal((await request).url(), origin + '/api/billing/' + id + '/portal')
   }
   console.log('Previous and current installations opened separate billing portals.')
+  await page.locator('.profile').click()
+  await click('Sign out everywhere')
+  await click('Cancel')
+  await click('Close')
   await db.all("insert into sessions values($1,$2,now()+interval '15 minutes')", [
     hash('writer'),
     JSON.stringify({ login: 'kim', userId: '7', repos: [{ ...repo, role: 'reviewer' }] }),
@@ -292,6 +306,17 @@ try {
   await wait('Confirmation recorded. Rechecking the revision.')
   await checkReview('success')
   console.log('Repository setup, local confirmation, provider selection and policy change passed.')
+  await page.setViewportSize({ width: 320, height: 844 })
+  await click('Sign out everywhere')
+  await page.getByText(/Sign @kim out of Relay/).waitFor()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/signout.png' })
+  await click('Confirm sign out everywhere')
+  await wait('Continue with GitHub')
+  assert.equal(await db.one('select id from sessions where id=$1', [hash('writer')]), undefined)
+  assert.ok(await db.one('select id from sessions where id=$1', [hash('browser')]))
+  assert.ok(await db.one("select id from agents where repo='708' and not revoked"))
+  console.log('Cancelled sign-in, admin and reviewer sign-out controls, and session isolation passed.')
   assert.deepEqual(errors, [])
   console.log(
     'Responsive layouts, conflict decision, lease rejection and release, search, map, filters, credentials and pause passed.',

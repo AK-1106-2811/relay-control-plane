@@ -102,22 +102,26 @@ export function repositoryRole(r, userId) {
   if (r.permissions?.admin === true || r.owner?.id === userId) return 'admin'
   return r.permissions?.push === true ? 'reviewer' : null
 }
-export async function signIn(code) {
+export async function signIn(code, verifier) {
   const res = await fetch('https://github.com/login/oauth/access_token', {
     method: 'POST',
+    redirect: 'error',
     headers: { accept: 'application/json', 'content-type': 'application/json' },
     body: JSON.stringify({
       client_id: env.GH_CLIENT_ID,
       client_secret: env.GH_CLIENT_SECRET,
       code,
+      code_verifier: verifier,
       redirect_uri: env.ORIGIN + '/auth/callback',
     }),
     signal: AbortSignal.timeout(15000),
   })
   const { access_token } = await res.json()
-  if (!access_token) fail(401, 'GitHub sign-in failed')
+  if (!res.ok || typeof access_token !== 'string' || !access_token) fail(401, 'GitHub sign-in failed')
   const get = (path) => github(access_token, path)
   const { login, id: userId } = await get('/user')
+  if (!Number.isSafeInteger(userId) || userId < 1 || typeof login !== 'string' || !login)
+    fail(401, 'Invalid GitHub profile')
   if (env.RELAY_OWNER_ID && String(userId) !== env.RELAY_OWNER_ID)
     fail(403, 'Only the configured GitHub owner may access this pilot')
   const repos = []
@@ -141,6 +145,19 @@ export async function signIn(code) {
     }
   }
   return { login, userId: String(userId), repos }
+}
+// Serialize session creation and revocation for one GitHub identity across replicas.
+export async function lockIdentity(db, userId) {
+  await db.all('select pg_advisory_xact_lock(731247, hashtext($1))', [userId])
+}
+export async function revokeSessions(db, userId) {
+  await lockIdentity(db, userId)
+  await db.all(
+    `insert into session_revocations(user_id,revoked_at) values($1,clock_timestamp())
+    on conflict(user_id) do update set revoked_at=excluded.revoked_at`,
+    [userId],
+  )
+  await db.all("delete from sessions where profile->>'userId'=$1", [userId])
 }
 async function invalidateSessions(db, installation, id = null) {
   await db.all("delete from sessions where profile->'repos' @> $1::jsonb", [
@@ -227,6 +244,13 @@ export async function ingest(db, event, delivery, p) {
     ]))
   )
     return 'duplicate'
+  // This event applies to an individual GitHub user and has no installation ID.
+  if (event === 'github_app_authorization') {
+    const id = p.sender?.id
+    if (p.action !== 'revoked' || !Number.isSafeInteger(id) || id < 1) return 'ignored'
+    await revokeSessions(db, String(id))
+    return 'revoked'
+  }
   const installation = String(p.installation?.id)
   if (!/^\d+$/.test(installation)) return 'ignored'
   if (event === 'installation' || event === 'installation_repositories') {
