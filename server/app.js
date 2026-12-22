@@ -12,7 +12,7 @@ import { signInRoutes } from './sessions.js'
 import { addAgent, reserve, release, snapshot, revoke, duration, cancelWait, handoff } from './leases.js'
 import { signature, revokeSessions, register, ingest, appClient } from './github.js'
 import { template, inspectBranch } from './protection.js'
-import { attest, engine, provider, setVerifier } from './core.js'
+import { attest, engine, provider, setVerifier, withdrawRequest } from './core.js'
 import { billingClient, accounts, checkout, billingWebhook, portal, refreshBilling } from './billing.js'
 import { subscription, periodLimit, liveMode, setBudget } from './meter.js'
 
@@ -183,7 +183,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     if (req.repo.role === 'reviewer') {
       const { id, installation } = req.repo
       const repo = await db.one(
-        'select id,name,verifier,mixed from repos where id=$1 and installation=$2 and team_reviews and not disabled',
+        'select id,name,verifier,mixed,independent_review from repos where id=$1 and installation=$2 and team_reviews and not disabled',
         [id, installation],
       )
       if (!repo || !req.user.userId || req.user.practice) fail(403, 'Team review is unavailable.')
@@ -196,11 +196,13 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
         )
         return res.json({ repo: { ...repo, verifier: engine(repo) }, pulls, reviewOnly: true })
       }
-      const match = /^\/reviews\/(\d+)\/confirm$/.exec(req.path)
+      const match = /^\/reviews\/(\d+)\/(confirm|request-changes|withdraw)$/.exec(req.path)
       if (match && req.method === 'POST') {
+        const decideReview = match[2] === 'withdraw' ? withdrawRequest : attest
         await req.workspace((t) =>
-          attest(t, id, match[1], req.body, req.user.login, {
+          decideReview(t, id, match[1], req.body, req.user.login, {
             reviewer: true,
+            requestChanges: match[2] === 'request-changes',
             installation,
             userId: req.user.userId,
           }),
@@ -257,30 +259,48 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
   })
   app.post('/api/repos/:repo/team', async (req, res) => {
     if (demo || req.user.practice) fail(409, 'Team review requires a live repository.')
-    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(req.body)
+    const { enabled, independent } = z
+      .object({ enabled: z.boolean(), independent: z.boolean().optional() })
+      .strict()
+      .parse(req.body)
     const { id } = req.repo
     await req.workspace(async (t) => {
       const repo = await lock(t, id)
-      if (repo.team_reviews === enabled) return
-      await t.all('update repos set team_reviews=$2 where id=$1', [id, enabled])
+      const requireIndependent = independent ?? repo.independent_review
+      if (repo.team_reviews === enabled && repo.independent_review === requireIndependent) return
+      await t.all('update repos set team_reviews=$2,independent_review=$3 where id=$1', [
+        id,
+        enabled,
+        requireIndependent,
+      ])
       await t.all('delete from attestations where repo=$1', [id])
       await log(
         t,
         id,
         'policy',
-        req.user.login + (enabled ? ' enabled' : ' disabled') + ' review access for GitHub writers',
+        req.user.login +
+          (enabled ? ' enabled' : ' disabled') +
+          ' review access for GitHub writers and ' +
+          (requireIndependent ? 'required' : 'did not require') +
+          ' independent review for reserved work',
       )
       await enqueue(t, id, 'sync', { force: true })
     })
     res.json({ ok: true })
   })
-  app.post('/api/repos/:repo/reviews/:num/confirm', async (req, res) => {
-    if (demo || req.user.practice) fail(409, 'Manual confirmation requires a live repository.')
-    await req.workspace((t) =>
-      attest(t, req.repo.id, req.params.num, req.body, req.user.login, { userId: req.user.userId }),
-    )
-    res.json({ ok: true })
-  })
+  for (const action of ['confirm', 'request-changes', 'withdraw']) {
+    app.post('/api/repos/:repo/reviews/:num/' + action, async (req, res) => {
+      if (demo || req.user.practice) fail(409, 'Manual review requires a live repository.')
+      const decideReview = action === 'withdraw' ? withdrawRequest : attest
+      await req.workspace((t) =>
+        decideReview(t, req.repo.id, req.params.num, req.body, req.user.login, {
+          userId: req.user.userId,
+          requestChanges: action === 'request-changes',
+        }),
+      )
+      res.json({ ok: true })
+    })
+  }
   app.get('/api/repos/:repo/ruleset', async (req, res) => {
     if (demo) fail(409, 'Connect GitHub first')
     res.attachment('relay-ruleset.json').json(template(env.GH_APP_ID))

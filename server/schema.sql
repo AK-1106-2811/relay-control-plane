@@ -95,6 +95,7 @@ CREATE TABLE IF NOT EXISTS strikes (
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS verifier text CHECK(verifier IN ('core','model'));
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS provider_id text;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS team_reviews boolean not null default false;
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS independent_review boolean not null default false;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS mixed boolean not null default false;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS disconnected_at timestamptz;
 CREATE INDEX IF NOT EXISTS disconnected_repos ON repos(disconnected_at) WHERE disabled;
@@ -108,4 +109,10 @@ CREATE TABLE IF NOT EXISTS attestations (
  repo text references repos on delete cascade, num int, digest text not null,
  actor text not null, note text not null, created timestamptz not null default now(),
  primary key(repo,num)
+);
+ALTER TABLE attestations ADD COLUMN IF NOT EXISTS actor_id text;
+CREATE TABLE IF NOT EXISTS change_requests (
+ repo text references repos on delete cascade, num int, sha text not null,
+ id uuid not null unique, actor text not null, actor_id text not null, note text not null,
+ created timestamptz not null default now(), primary key(repo,num)
 );

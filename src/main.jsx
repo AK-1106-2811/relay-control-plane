@@ -77,6 +77,7 @@ const colors = {
   Blocked: 'red',
   'Spec drift': 'red',
   'Needs review': 'orange',
+  'Changes requested': 'red',
   Error: 'red',
 }
 const blocked = (p) => !['Verified', 'Verifying'].includes(p.status)

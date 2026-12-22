@@ -116,6 +116,9 @@ export async function recordReview(db, id, pr, lease, status) {
 export async function instructions(db, agent) {
   const leases = await db.all(
     `select l.id,l.issue,l.branch,l.expires,l.paths,p.num,p.status,h.reason,h.keep,
+ case when p.status='Changes requested' and h.num is null and l.released is null and l.expires>now()
+ then jsonb_build_object('commit',p.sha,'reviewer',p.detail->'request'->>'actor','note',p.detail->'request'->>'note')
+ end as feedback,
  case when h.num is not null then 'STOP' when l.expires<=now() or l.released is not null then 'RENEW_OR_RESERVE'
  when p.status='Verified' then 'WAIT_FOR_MERGE' when p.status in ('Verifying','Error','Needs review') then 'WAIT'
  when p.status='Overlap' then 'COORDINATE' when p.num is not null then 'REVIEW_FEEDBACK' else 'WORK' end as action

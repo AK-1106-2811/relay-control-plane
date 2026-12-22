@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { randomUUID } from 'node:crypto'
 import { enqueue, fail, hash, lock, log } from './db.js'
 
 // Configuring a provider on a host never opts a tenant into sharing code.
@@ -154,11 +155,33 @@ export async function coreVerdict(db, repo, x, scope, digest) {
       reason: [scope.warning, verdict.conflicts && verdict.reason].filter(Boolean).join(' '),
     }
   if (!verdict.signable) return verdict
+  return humanVerdict(db, repo, x, digest, verdict)
+}
+
+// Run only after local eligibility or a complete passing model assessment.
+export async function humanVerdict(db, repo, x, digest, verdict) {
+  const independent = repo.independent_review || x.contribution
+  const model = verdict.status === 'Verified'
+  const checks = model ? 'AI checks passed. ' : 'Local checks passed. '
+  if (independent && !x.pr.user?.id)
+    return {
+      status: 'Needs review',
+      reason: 'GitHub must identify the author before independent review.',
+    }
   const decision = await db.one(
-    'select actor, note, created from attestations where repo=$1 and num=$2 and digest=$3',
-    [repo.id, x.pr.number, digest],
+    `select actor, note, created from attestations where repo=$1 and num=$2 and digest=$3
+     and (not $4::boolean or (actor_id is not null and actor_id<>$5))`,
+    [repo.id, x.pr.number, digest, Boolean(independent), String(x.pr.user?.id)],
   )
-  if (!decision)
+  if (!decision) {
+    if (independent && !x.contribution)
+      return {
+        ...verdict,
+        status: 'Needs review',
+        signable: true,
+        reason:
+          checks + 'Someone other than the pull request author must verify the requirements and tests.',
+      }
     return x.contribution
       ? {
           ...verdict,
@@ -166,12 +189,12 @@ export async function coreVerdict(db, repo, x, scope, digest) {
             'No Relay reservation. Someone other than the author must check the purpose, diff, tests and related proposals on GitHub.',
         }
       : verdict
+  }
   return {
+    ...verdict,
     status: 'Verified',
-    reason:
-      'Local checks passed. ' +
-      decision.actor +
-      ' confirmed the requirements and reviewed related changes.',
+    signable: false,
+    reason: checks + decision.actor + ' confirmed the requirements and reviewed related changes.',
     decision,
   }
 }
@@ -182,7 +205,14 @@ const approval = z
     note: z.string().trim().min(10).max(500),
   })
   .strict()
-export async function attest(db, id, num, input, actor, { userId, installation, reviewer = false }) {
+export async function attest(
+  db,
+  id,
+  num,
+  input,
+  actor,
+  { userId, installation, reviewer = false, requestChanges = false },
+) {
   const data = approval.parse(input)
   const repo = await lock(db, id)
   if (reviewer && (!repo.team_reviews || repo.installation !== installation))
@@ -196,14 +226,19 @@ export async function attest(db, id, num, input, actor, { userId, installation, 
     p.status !== 'Needs review' ||
     p.detail.confirming ||
     !p.detail.signable ||
+    Boolean(p.detail.independent) !== repo.independent_review ||
     (p.detail.contribution
       ? !repo.mixed || p.detail.engine !== 'contribution'
-      : engine(repo) !== 'core' || p.detail.engine !== 'core') ||
+      : engine(repo) !== p.detail.engine ||
+        !(
+          p.detail.engine === 'core' ||
+          (p.detail.engine === 'model' && repo.independent_review && p.detail.spec === 'pass')
+        )) ||
     data.digest !== p.detail.digest
   )
     fail(409, 'This review cannot be approved. Refresh and inspect the latest revision.')
   if (
-    (reviewer || p.detail.contribution) &&
+    (reviewer || p.detail.contribution || repo.independent_review) &&
     (!userId || !p.detail.author || p.detail.author === String(userId))
   )
     fail(403, 'An independent reviewer is required for this pull request.')
@@ -214,13 +249,29 @@ export async function attest(db, id, num, input, actor, { userId, installation, 
     )
   )
     fail(409, 'A review is pending. Wait for the latest result.')
-  await db.all('insert into attestations(repo,num,digest,actor,note) values($1,$2,$3,$4,$5)', [
-    id,
-    p.num,
-    data.digest,
-    actor,
-    data.note,
-  ])
+  if (requestChanges) {
+    if (!userId || !p.sha) fail(403, 'Sign in again to request changes.')
+    await db.all(
+      'insert into change_requests(repo,num,sha,id,actor,actor_id,note) values($1,$2,$3,$4,$5,$6,$7)',
+      [id, p.num, p.sha, randomUUID(), actor, String(userId), data.note],
+    )
+    await db.all('delete from attestations where repo=$1 and num=$2', [id, p.num])
+    await db.all(
+      `update pulls set detail=detail || '{"signable":false,"requesting":true}'::jsonb where repo=$1 and num=$2`,
+      [id, p.num],
+    )
+    await log(
+      db,
+      id,
+      'review',
+      actor + ' requested changes on #' + p.num + ' at ' + p.sha.slice(0, 12) + '.',
+    )
+    return enqueue(db, id)
+  }
+  await db.all(
+    'insert into attestations(repo,num,digest,actor,note,actor_id) values($1,$2,$3,$4,$5,$6)',
+    [id, p.num, data.digest, actor, data.note, userId ? String(userId) : null],
+  )
   await log(
     db,
     id,
@@ -231,6 +282,39 @@ export async function attest(db, id, num, input, actor, { userId, installation, 
   await db.all(
     `update pulls set detail=detail || '{"confirming":true}'::jsonb where repo=$1 and num=$2`,
     [id, p.num],
+  )
+  await enqueue(db, id)
+}
+
+export async function withdrawRequest(db, id, num, input, actor, { userId, reviewer = false }) {
+  const { requestId } = z.object({ requestId: z.uuid() }).strict().parse(input)
+  const repo = await lock(db, id)
+  if (!userId || (reviewer && !repo.team_reviews)) fail(403, 'Review access is unavailable.')
+  const request = await db.one(
+    `select c.actor_id,p.detail->>'author' as author from change_requests c
+     join pulls p on p.repo=c.repo and p.num=c.num and p.sha=c.sha
+     where c.repo=$1 and c.num=$2 and c.id=$3 for update`,
+    [id, z.coerce.number().int().positive().parse(num), requestId],
+  )
+  if (!request) fail(409, 'This request changed. Refresh the proposal.')
+  if (
+    request.actor_id !== String(userId) &&
+    (reviewer || !request.author || request.author === String(userId))
+  )
+    fail(403, 'Ask the original reviewer or a different administrator to withdraw this request.')
+  await db.all('delete from change_requests where repo=$1 and id=$2', [id, requestId])
+  // Invalidate any form opened before the request, even if the commit is unchanged.
+  await db.all(
+    `update pulls set status='Verifying',detail=(detail-'request'-'check'-'requesting') ||
+      jsonb_build_object('reviewRound',$3::text,'reason','Request withdrawn. Rechecking this change.','signable',false)
+      where repo=$1 and num=$2`,
+    [id, num, requestId],
+  )
+  await log(
+    db,
+    id,
+    'review',
+    actor + ' withdrew the change request on #' + num + '. A fresh check is required.',
   )
   await enqueue(db, id)
 }

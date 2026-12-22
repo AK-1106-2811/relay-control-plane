@@ -170,7 +170,7 @@ async function disconnect(db, repo) {
   const args = [repo.id]
   await db.all(
     `update repos set disabled=true,disconnected_at=coalesce(disconnected_at,now()),
-    verifier=null,provider_id=null,team_reviews=false,mixed=false,version=version+1 where id=$1`,
+    verifier=null,provider_id=null,team_reviews=false,independent_review=false,mixed=false,version=version+1 where id=$1`,
     args,
   )
   await db.all('update agents set revoked=true,secret=null where repo=$1', args)
@@ -187,6 +187,7 @@ async function disconnect(db, repo) {
     'holds',
     'strikes',
     'attestations',
+    'change_requests',
   ]) {
     await db.all(
       `insert into workspace_history(archive_id,repo,installation,disconnected_at,kind,item)
@@ -205,6 +206,7 @@ async function disconnect(db, repo) {
     'holds',
     'strikes',
     'attestations',
+    'change_requests',
     'leases',
     'agents',
   ])
@@ -315,6 +317,7 @@ export async function ingest(db, event, delivery, p) {
   } else {
     if (event === 'pull_request' && p.action === 'closed') {
       await db.all('delete from attestations where repo=$1 and num=$2', [id, p.number])
+      await db.all('delete from change_requests where repo=$1 and num=$2', [id, p.number])
       await db.all(
         `update leases set released=now() where repo=$1 and branch=$2 and released is null
     and $3=$1`,

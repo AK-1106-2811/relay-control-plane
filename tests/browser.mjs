@@ -263,8 +263,13 @@ try {
   await click('Save review method')
   await page.getByRole('button', { name: 'Save review method', disabled: true }).waitFor()
   await page.getByLabel('Allow reviewers with GitHub write access').check()
+  await page.getByLabel('Require a different reviewer for every pull request').check()
   await click('Save team access')
   await wait('Team access updated.')
+  assert.equal(
+    (await db.one("select independent_review from repos where id='708'")).independent_review,
+    true,
+  )
   await checkReview('failure')
   // A reinstall keeps the earlier payer's portal accessible without mixing up the two accounts.
   const oldAccount = 'b1704c73-e557-4027-9a07-d54275429eab'
@@ -297,6 +302,17 @@ try {
     hash('writer'),
     JSON.stringify({ login: 'kim', userId: '7', repos: [{ ...repo, role: 'reviewer' }] }),
   ])
+  // Keep the author in a separate browser session while the writer requests changes.
+  await db.all("insert into sessions values($1,$2,now()+interval '15 minutes')", [
+    hash('author'),
+    JSON.stringify({ login: 'dev', userId: '4', repos: [repo] }),
+  ])
+  const author = await browser.newPage({ viewport: { width: 1200, height: 900 } })
+  await author.context().addCookies([{ name: 'sid', value: 'author', url: origin }])
+  await author.goto(origin)
+  await author.getByText('Calculate total', { exact: true }).first().click()
+  await author.getByText('Ask another reviewer to confirm this pull request.').waitFor()
+  assert.equal(await author.locator('dialog textarea').count(), 0)
   await page.context().addCookies([{ name: 'sid', value: 'writer', url: origin }])
   await page.setViewportSize({ width: 390, height: 844 })
   await page.reload()
@@ -305,6 +321,36 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Settings' }).count(), 0)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
   if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/team.png', fullPage: true })
+  await page.locator('article textarea').fill('Original review draft')
+  await click('Request changes')
+  assert.equal(await page.locator('article textarea').inputValue(), '')
+  await page.locator('article textarea').fill('Add an empty cart case to the rounding tests.')
+  await click('Back to confirmation')
+  assert.equal(await page.locator('article textarea').inputValue(), 'Original review draft')
+  await click('Request changes')
+  assert.equal(
+    await page.locator('article textarea').inputValue(),
+    'Add an empty cart case to the rounding tests.',
+  )
+  await click('Send change request')
+  await wait('Changes requested. Rechecking the revision.')
+  await checkReview('failure')
+  await author.reload()
+  await author.getByText('Calculate total', { exact: true }).first().click()
+  await author.getByText('Changes requested by kim').waitFor()
+  assert.equal(await author.getByRole('button', { name: 'Withdraw request' }).count(), 0)
+  await page.reload()
+  await wait('Changes requested by kim')
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
+  if (process.env.SHOTS)
+    await page.screenshot({ path: process.env.SHOTS + '/correction.png', fullPage: true })
+  await click('Withdraw request')
+  await click('Confirm withdrawal')
+  await wait('Request withdrawn. Rechecking the revision.')
+  await checkReview('failure')
+  await page.reload()
+  await wait('Review this revision')
+  await author.close()
   await page.locator('article textarea').fill('Reviewed price rounding with a discount.')
   await confirm.click()
   await wait('Confirmation recorded. Rechecking the revision.')

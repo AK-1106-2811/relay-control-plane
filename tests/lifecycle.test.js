@@ -41,13 +41,17 @@ test('selected removal invalidates sessions, leases, waiters and reviews, then r
     [randomUUID(), randomUUID()],
   )
   await db.all(
-    "update repos set mixed=true,team_reviews=true,ttl=900,paused=true,verifier='model',model_limit=5 where id='72'",
+    "update repos set mixed=true,team_reviews=true,independent_review=true,ttl=900,paused=true,verifier='model',model_limit=5 where id='72'",
   )
   await db.all("insert into pulls(repo,num,title) values('72',1,'old private proposal')")
   await db.all(
     "insert into attestations(repo,num,digest,actor,note) values('72',1,'abc','reviewer','old note')",
   )
   await db.all("insert into reviews(repo,digest,result) values('72','abc','{}')")
+  await db.all(
+    "insert into change_requests(repo,num,sha,id,actor,actor_id,note) values('72',2,'abc',$1,'kim','77','old feedback')",
+    [randomUUID()],
+  )
   await db.all(
     "insert into rules(id,repo,first_path,second_path,origin) values($1,'72','a','b','old')",
     [randomUUID()],
@@ -58,7 +62,7 @@ test('selected removal invalidates sessions, leases, waiters and reviews, then r
   assert.deepEqual(await db.all('select id from sessions'), [{ id: hash('73') }])
   assert.equal((await snapshot(db, '73')).repo.disabled, false)
   await assert.rejects(register(db, repo, hash('72')), { status: 401 })
-  for (const table of ['waitlist', 'jobs', 'reviews', 'attestations'])
+  for (const table of ['waitlist', 'jobs', 'reviews', 'attestations', 'change_requests'])
     assert.equal((await db.all(`select * from ${table} where repo='72'`)).length, 0)
   assert.equal(await db.one('select id from agents where id=$1', [blue.id]), undefined)
   assert.ok(
@@ -74,6 +78,12 @@ test('selected removal invalidates sessions, leases, waiters and reviews, then r
     1,
   )
   const clean = await register(db, repo)
+  assert.equal(clean.independent_review, false)
+  assert.equal(
+    (await db.one("select item from workspace_history where repo='72' and kind='change_requests'")).item
+      .note,
+    'old feedback',
+  )
   assert.deepEqual(
     [clean.ttl, clean.paused, clean.verifier, clean.mixed, clean.team_reviews, clean.model_limit],
     [60, false, null, false, false, null],

@@ -4,7 +4,7 @@ import { log, hash, enqueue } from './db.js'
 import { appClient, pages } from './github.js'
 import { preflight, fingerprint } from './verify.js'
 import { loadPatch, prepare, plan, review } from './review.js'
-import { coreVerdict, engine, localReview, provider } from './core.js'
+import { coreVerdict, engine, humanVerdict, localReview, provider } from './core.js'
 import { subscription } from './meter.js'
 
 import { checkName as name } from './protection.js'
@@ -14,6 +14,7 @@ const title = {
   'Spec drift': 'Issue requirements incomplete',
   Blocked: 'Review blocked',
   'Needs review': 'Manual review needed',
+  'Changes requested': 'Reviewer requested changes',
   Error: 'Verifier unavailable',
   Verifying: 'Checking changes',
 }
@@ -150,6 +151,7 @@ async function load(db, repo, call, j) {
   const open = await pages(call, '/pulls?state=open&sort=created&direction=asc')
   const prior = await db.all('select * from pulls where repo=$1', [repo.id])
   const holds = await db.all('select * from holds where repo=$1', [repo.id])
+  const requests = await db.all('select * from change_requests where repo=$1', [repo.id])
   const all = []
   for (const item of open) {
     await guard(db, j, repo)
@@ -195,6 +197,7 @@ async function load(db, repo, call, j) {
         old,
         ...patch,
         hold: holds.find((h) => h.num === pr.number),
+        request: requests.find((r) => r.num === pr.number && r.sha === pr.head.sha),
       }),
     )
   }
@@ -249,6 +252,9 @@ function assessment(x, all, repo, model) {
     block,
     x.lease?.id,
     scope.digest,
+    ...(x.old?.detail.reviewRound ? [x.old.detail.reviewRound] : []),
+    ...(repo.independent_review ? ['independent-review'] : []),
+    ...(x.request ? [x.request.id] : []),
   ])
   return { block, scope, digest, mode }
 }
@@ -274,7 +280,7 @@ async function verifyChange(db, j, repo, x, assessment, model) {
           'AI review requires an active subscription for this repository. An administrator can activate AI or switch to free local review in Settings.',
       }
   }
-  const result = await review(
+  let result = await review(
     db,
     repo.id,
     scope.remote || scope,
@@ -282,6 +288,8 @@ async function verifyChange(db, j, repo, x, assessment, model) {
     () => guard(db, j, repo),
     (write) => commitWork(db, j, repo, write),
   )
+  if (mode === 'model' && repo.independent_review && result.status === 'Verified')
+    result = await humanVerdict(db, repo, x, digest, { ...result, modelReason: result.reason })
   if (scope.remote && scope.peers.some((p) => !p.authorized)) {
     return {
       ...result,
@@ -301,6 +309,7 @@ export async function sync(db, j, repo, call, model) {
     if (
       x.old?.detail.digest === digest &&
       !x.old.detail.confirming &&
+      !x.old.detail.requesting &&
       !['Verifying', 'Error'].includes(x.old.status) &&
       !j.payload.force
     )
@@ -313,6 +322,9 @@ export async function sync(db, j, repo, call, model) {
     const detail = {
       digest,
       engine: mode,
+      independent: repo.independent_review,
+      reviewRound: x.old?.detail.reviewRound,
+      request: x.request,
       contribution: x.contribution,
       reserved: x.reserved,
       fork: x.fork,
@@ -326,6 +338,11 @@ export async function sync(db, j, repo, call, model) {
     }
     changed.push({ x, block, detail, mode })
     await commitWork(db, j, repo, async (t) => {
+      await t.all('delete from change_requests where repo=$1 and num=$2 and sha<>$3', [
+        repo.id,
+        x.pr.number,
+        x.pr.head.sha,
+      ])
       await t.all('delete from attestations where repo=$1 and num=$2 and digest<>$3', [
         repo.id,
         x.pr.number,
@@ -342,14 +359,21 @@ export async function sync(db, j, repo, call, model) {
     try {
       verdict = block
         ? { status: block === x.problem ? 'Needs review' : 'Blocked', reason: block }
-        : await verifyChange(
-            db,
-            j,
-            repo,
-            x,
-            { scope: scopeFor(x, all, item.mode), digest: detail.digest, mode: item.mode },
-            model,
-          )
+        : x.request
+          ? {
+              status: 'Changes requested',
+              reason: x.contribution
+                ? 'A reviewer requested changes. Ask the maintainer for details before submitting a new revision.'
+                : 'A reviewer requested changes to this commit. Read the note in Relay and submit a new revision.',
+            }
+          : await verifyChange(
+              db,
+              j,
+              repo,
+              x,
+              { scope: scopeFor(x, all, item.mode), digest: detail.digest, mode: item.mode },
+              model,
+            )
     } catch (e) {
       if (e.stale) throw e
       error = e
@@ -375,16 +399,17 @@ export async function sync(db, j, repo, call, model) {
       const peer = byNumber.get(conflict.number)
       if (!peer) continue
       let other = pending.get(peer)
-      if (!other && peer.old?.status === 'Verified') {
+      if (!other && (peer.old?.status === 'Verified' || peer.old?.detail.signable)) {
         await guard(db, j, repo)
         const check = await publish(peer, () => start(call, peer.pr.head.sha))
         other = { x: peer, detail: { ...peer.old.detail, check: check?.id } }
         changed.push(other)
         pending.set(peer, other)
       }
-      if (other?.detail.status === 'Verified')
+      if (other && (other.detail.status === 'Verified' || other.detail.signable))
         Object.assign(other.detail, {
           status: 'Overlap',
+          signable: false,
           reason: 'The review of #' + x.pr.number + ' found a related change.',
           conflicts: [{ ...conflict, number: x.pr.number }],
         })
@@ -393,7 +418,7 @@ export async function sync(db, j, repo, call, model) {
   await assertHeads(call, all)
   await commitWork(db, j, repo, async (t) => {
     const numbers = all.map((x) => x.pr.number)
-    for (const table of ['pulls', 'holds', 'strikes', 'attestations'])
+    for (const table of ['pulls', 'holds', 'strikes', 'attestations', 'change_requests'])
       await t.all(`delete from ${table} where repo=$1 and not (num=any($2::int[]))`, [repo.id, numbers])
   })
   for (const { x, detail } of changed) {
@@ -445,6 +470,7 @@ export async function group(db, j, repo, call, model) {
     const assessmentNow = assessment(x, all, repo, model)
     const { block, digest } = assessmentNow
     if (block) verdict.reason = block
+    else if (x.request) verdict.reason = 'A reviewer requested changes to this revision.'
     else if (
       x.old?.sha === x.pr.head.sha &&
       x.old.status === 'Verified' &&
