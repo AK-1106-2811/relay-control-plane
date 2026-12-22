@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { usage } from './meter.js'
 import { z } from 'zod'
 import { fail, lock, log, token, hash, enqueue } from './db.js'
 
@@ -304,10 +305,6 @@ export async function snapshot(db, id) {
       [id],
     ),
   ])
-  const usage = await db.one(
-    "select calls from usage_daily where repo=$1 and day=(now() at time zone 'UTC')::date",
-    [id],
-  )
   const history = await db.all(
     `select n as bucket,count(distinct l.agent)::int as workers,count(l.id)::int as held
  from generate_series(0,11) as h(n)
@@ -329,6 +326,6 @@ export async function snapshot(db, id) {
     history,
     holds,
     rules,
-    usage: { calls: usage?.calls || 0, limit: Number(process.env.DAILY_MODEL_CALLS || 100) },
+    usage: await usage(db, repo),
   }
 }

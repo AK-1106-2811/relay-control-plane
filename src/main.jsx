@@ -47,6 +47,7 @@ import github from '@lobehub/icons-static-svg/icons/github.svg'
 import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import './style.css'
+import { Billing, Subscriptions } from './Billing.jsx'
 import {
   VerificationChoice,
   VerifySettings,
@@ -184,6 +185,7 @@ function Login({ user, error }) {
     try {
       await api('/api/repos/' + selected + '/connect', policyBody(method, user.provider, mixed))
       localStorage.repo = selected
+      if (user.billing && method === 'model') location.hash = 'Settings'
       location.reload()
     } catch (e) {
       setFailure(e.message)
@@ -218,6 +220,7 @@ function Login({ user, error }) {
             </label>
             {!user.practice && (
               <VerificationChoice
+                billing={user.billing}
                 value={method}
                 onChange={setMethod}
                 provider={user.provider}
@@ -235,6 +238,7 @@ function Login({ user, error }) {
             </Button>
           </>
         )}
+        <Subscriptions api={api} user={user} />
         {user && (
           <a className="btn" href={user.install}>
             Install the GitHub App <ExternalLink />
@@ -285,6 +289,11 @@ function Shell() {
     api('/api/me')
       .then((u) => {
         setUser(u)
+        const returning = new URLSearchParams(location.search).get('billing')
+        if (returning && u.connected.includes(returning)) {
+          localStorage.repo = returning
+          window.history.replaceState(null, '', '/#Settings')
+        }
         setId(u.connected.includes(localStorage.repo) ? localStorage.repo : u.connected[0])
       })
       .catch((e) => {
@@ -357,6 +366,7 @@ function Shell() {
   if (data.reviewOnly)
     return (
       <ReviewInbox
+        subscriptions={<Subscriptions api={api} user={user} />}
         data={data}
         user={user}
         mutate={mutate}
@@ -1041,16 +1051,23 @@ function Events() {
   )
 }
 function SettingsPage() {
-  const { repo, mutate, busy, setToast, user, popup } = useApp()
+  const { repo, mutate, busy, setToast, user, popup, usage, plan } = useApp()
   const [ttl, set] = useState(repo.ttl),
     [paused, toggle] = useState(repo.paused)
   return (
     <div className="stack narrow">
       {!user.demo && !user.practice && (
+        <Billing
+          key={repo.id + ':' + repo.model_limit}
+          {...{ repo, usage, plan, user, mutate, busy, setToast, api }}
+        />
+      )}
+      {!user.demo && !user.practice && (
         <VerifySettings
           key={repo.id}
           repo={repo}
           provider={user.provider}
+          billing={user.billing}
           mutate={mutate}
           busy={busy}
           setToast={setToast}
@@ -1273,6 +1290,7 @@ function Content({ type, item }) {
         <>
           <b>{user.login}</b>
           <p>Repository administrator · {user.demo ? 'Demo workspace' : 'GitHub'}</p>
+          <Subscriptions api={api} user={user} />
           <Button onClick={() => go('Settings')}>Settings</Button>
           {!user.demo && (!user.practice || user.hosted) && (
             <Button onClick={() => api('/api/logout', {}).then(() => location.reload())}>
@@ -1321,6 +1339,7 @@ function Content({ type, item }) {
         <>
           <p>Choose a review method for {item.name}.</p>
           <VerificationChoice
+            billing={user.billing}
             value={method}
             onChange={setMethod}
             provider={user.provider}
@@ -1334,6 +1353,7 @@ function Content({ type, item }) {
               api('/api/repos/' + item.id + '/connect', policyBody(method, user.provider, mixed))
                 .then(() => {
                   localStorage.repo = item.id
+                  if (user.billing && method === 'model') location.hash = 'Settings'
                   location.reload()
                 })
                 .catch((e) => error(e.message))

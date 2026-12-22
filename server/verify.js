@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { hash } from './db.js'
 import { covered } from './leases.js'
+import { reserveCall } from './meter.js'
+import { provider } from './core.js'
 const env = process.env
 const answer = z.object({
   spec: z.enum(['pass', 'fail', 'uncertain']),
@@ -101,19 +103,7 @@ export async function audit(db, repo, input, model = ask, revision = '') {
     [repo, digest],
   )
   if (cached) return cached.result
-  // Reserve a request atomically across replicas, including unsuccessful calls.
-  const max = Number(env.DAILY_MODEL_CALLS || 100)
-  const allowed = await db.one(
-    `insert into usage_daily(repo,day,calls) values($1,(now() at time zone 'UTC')::date,1)
- on conflict(repo,day) do update set calls=usage_daily.calls+1 where usage_daily.calls<$2 returning calls`,
-    [repo, max],
-  )
-  if (!allowed) {
-    const now = new Date()
-    throw Object.assign(new Error('Daily model limit reached'), {
-      after: 86400 - now.getUTCHours() * 3600 - now.getUTCMinutes() * 60,
-    })
-  }
+  await reserveCall(db, repo, model === ask ? (provider()?.id ?? null) : undefined)
   const result = evaluate(await model(input), input.peers)
   await db.all(
     `insert into reviews(repo,digest,result) values($1,$2,$3)

@@ -989,6 +989,20 @@ body:has(dialog[open]) {
 .review-inbox :is(section, article, label, select, textarea) {
   min-width: 0;
 }
+.usage progress {
+  display: block;
+  accent-color: var(--primary);
+  width: 100%;
+  margin-top: 9px;
+  height: 10px;
+}
+.subscriptions summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+.subscriptions .stack {
+  margin-top: 12px;
+}
 .contribution-option p {
   margin: 7px 0 0 23px;
   font-size: 12px;

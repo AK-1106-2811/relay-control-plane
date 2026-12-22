@@ -5,6 +5,7 @@ import { appClient, pages } from './github.js'
 import { preflight, fingerprint } from './verify.js'
 import { loadPatch, prepare, plan, review } from './review.js'
 import { coreVerdict, engine, localReview, provider } from './core.js'
+import { subscription } from './meter.js'
 
 import { checkName as name } from './protection.js'
 const title = {
@@ -87,7 +88,7 @@ export async function settle(db, j, error) {
       )
       const msg =
         /^(GitHub|Verifier) HTTP \d+$/.test(error.message) ||
-        error.message === 'Daily model limit reached'
+        ['Daily model limit reached', 'AI period limit reached'].includes(error.message)
           ? error.message
           : 'Unable to finish verification'
       await t.all(
@@ -232,6 +233,7 @@ function assessment(x, all, repo, model) {
     repo.provider_id,
     repo.team_reviews,
     repo.mixed,
+    mode === 'model' ? repo.plan?.active : null,
     x.reserved,
     x.pr.user?.id,
     block,
@@ -255,6 +257,12 @@ async function verifyChange(db, j, repo, x, assessment, model) {
     const local = localReview(x, scope.peers)
     if (local.conflicts) return local
     if (scope.remote && scope.warning) return { status: 'Needs review', reason: scope.warning }
+    if (repo.plan && !repo.plan.active)
+      return {
+        status: 'Needs review',
+        reason:
+          'AI review requires an active subscription for this repository. An administrator can activate AI or switch to free local review in Settings.',
+      }
   }
   const result = await review(db, repo.id, scope.remote || scope, model, () => guard(db, j, repo))
   if (scope.remote && scope.peers.some((p) => !p.authorized)) {
@@ -329,9 +337,11 @@ export async function sync(db, j, repo, call, model) {
       verdict = {
         status: 'Error',
         reason:
-          e.message === 'Daily model limit reached'
-            ? 'Daily AI budget exhausted. Relay will retry after midnight UTC. A maintainer can switch to local review in Settings.'
-            : 'The verifier could not return a complete assessment. Relay will retry.',
+          e.message === 'AI period limit reached'
+            ? 'This repository has used its AI allowance. Wait for renewal or choose local review in Settings.'
+            : e.message === 'Daily model limit reached'
+              ? 'Daily AI budget exhausted. Relay will retry after midnight UTC. A maintainer can switch to local review in Settings.'
+              : 'The verifier could not return a complete assessment. Relay will retry.',
       }
     }
     Object.assign(detail, verdict)
@@ -439,7 +449,10 @@ export async function runOne(db, client = appClient, model) {
   let error
   try {
     const repo = await db.one('select * from repos where id=$1 and not disabled', [job.repo])
-    if (repo) await (job.target === 'sync' ? sync : group)(db, job, repo, await client(repo), model)
+    if (repo) {
+      if (repo.verifier === 'model') repo.plan = await subscription(db, repo)
+      await (job.target === 'sync' ? sync : group)(db, job, repo, await client(repo), model)
+    }
   } catch (e) {
     error = e
   }
@@ -448,10 +461,11 @@ export async function runOne(db, client = appClient, model) {
 }
 export async function maintain(db) {
   await db.tx(async (t) => {
-    for (const table of ['deliveries', 'events', 'reviews'])
+    for (const table of ['deliveries', 'events', 'reviews', 'billing_events'])
       await t.all(`delete from ${table} where at<now()-interval '30 days'`)
     await t.all('delete from usage_daily where day<current_date-30')
     await t.all('delete from sessions where expires<now()')
+    await t.all('delete from request_windows where expires<now()')
     await t.all(
       "delete from leases where expires<now()-interval '30 days' and not exists(select 1 from pulls p where p.repo=leases.repo and p.branch=leases.branch)",
     )

@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { application } from '../server/app.js'
 import { seed } from '../server/demo.js'
-import { connect } from '../server/db.js'
+import { connect } from './database.js'
 import { addAgent } from '../server/leases.js'
 test('MCP client reserves once, checks status and receives an actionable conflict', async (t) => {
   const db = await connect()

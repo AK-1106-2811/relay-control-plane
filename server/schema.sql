@@ -47,6 +47,26 @@ CREATE TABLE IF NOT EXISTS reviews (
 CREATE TABLE IF NOT EXISTS usage_daily (
  repo text references repos on delete cascade, day date, calls int not null, primary key(repo,day)
 );
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS model_limit int CHECK(model_limit>=0);
+CREATE TABLE IF NOT EXISTS subscriptions (
+ id uuid primary key, repo text not null references repos, installation text not null,
+ live boolean not null, payer text not null, customer text unique,
+ checkout_key uuid not null, checkout_session text, subscription text unique,
+ state text not null default 'pending', price text, period_start timestamptz,
+ period_end timestamptz, ending boolean not null default false,
+ calls int not null default 0, revision bigint not null default 0, checked timestamptz,
+ unique(repo,installation,live)
+);
+CREATE INDEX IF NOT EXISTS payer_accounts ON subscriptions(payer,live);
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS next_check timestamptz not null default now()+interval '5 minutes';
+CREATE INDEX IF NOT EXISTS billing_due ON subscriptions(live,next_check) WHERE customer is not null;
+CREATE TABLE IF NOT EXISTS billing_events (
+ id text primary key, at timestamptz not null default now()
+);
+CREATE TABLE IF NOT EXISTS request_windows (
+ bucket text primary key,hits int not null,expires timestamptz not null
+);
+CREATE INDEX IF NOT EXISTS expired_windows ON request_windows(expires);
 CREATE TABLE IF NOT EXISTS sessions (
  id text primary key, profile jsonb, expires timestamptz not null
 );

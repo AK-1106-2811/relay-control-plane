@@ -45,8 +45,17 @@ The demo collision counter counts refused requests, including retries. It does n
 
 ## Commercial scope
 
-The implementation supports repository isolation, administrator sign-in, revocable agent keys, daily model allowances and operator configuration. A sensible pilot offer is a managed repository with a monthly review allowance and a configurable ceiling. Test demand before adding billing. There is no payment collection, customer subscription system, enterprise identity federation or contractual service level in this build.
+Small teams can use local checks, reservations, the waiting list and team review for free. An optional monthly subscription adds an allowance of AI requests for one repository. Administrators can lower the daily limit. The original payer manages invoices and cancellations. See [billing operations](BILLING.md) for setup and remaining validation. Pricing, allowance size and live activation are operator choices. Enterprise identity federation and contractual service levels remain outside this build.
 
 ## Local validation
 
-The local burst test used PostgreSQL 17.12 on Windows, six pooled connections and 20 concurrent callers. In one run, 300 overlapping reservations took 886 ms in total with a 134 ms p95. Exactly one succeeded. A separate 300-event burst took 297 ms with a 31 ms p95 and left one pending repository synchronization. The benchmark invokes transaction handlers directly. It excludes HTTP, GitHub, model inference, network latency and hosting limits. Reproduce with `tests/burst.mjs`. Use these as smoke-test results, not a production capacity estimate.
+In both Windows runs, 300 requests competed for the same files and exactly one succeeded. A separate burst of 300 simulated GitHub events left one pending repository synchronization containing all 300 updates. Each run used 20 concurrent callers. The last column gives the time within which 95% of requests finished.
+
+| PostgreSQL | Workload | Total time | 95th percentile |
+| --- | --- | --- | --- |
+| 19 | 300 overlapping reservations | 1,607 ms | 387 ms |
+| 19 | 300 GitHub events | 638 ms | 65 ms |
+| 17.12 | 300 overlapping reservations | 886 ms | 134 ms |
+| 17.12 | 300 GitHub events | 297 ms | 31 ms |
+
+These are separate smoke tests. The runs used different builds and cannot isolate the effect of the database version. `tests/burst.mjs` invokes transaction handlers directly. It excludes HTTP, GitHub, model inference, network latency and hosting limits. Production capacity still needs measurement.

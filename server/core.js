@@ -207,7 +207,12 @@ export async function attest(db, id, num, input, actor, { userId, installation, 
     (!userId || !p.detail.author || p.detail.author === String(userId))
   )
     fail(403, 'An independent reviewer is required for this pull request.')
-  if (await db.one('select 1 from jobs where repo=$1 and target=$2', [id, 'sync']))
+  if (
+    await db.one(
+      'select 1 from jobs where repo=$1 and target=$2 and (owner is not null or attempts=0)',
+      [id, 'sync'],
+    )
+  )
     fail(409, 'A review is pending. Wait for the latest result.')
   await db.all('insert into attestations(repo,num,digest,actor,note) values($1,$2,$3,$4,$5)', [
     id,

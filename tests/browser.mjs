@@ -90,11 +90,19 @@ try {
   await once(live, 'listening')
   const origin = 'http://127.0.0.1:' + live.address().port
   Object.assign(process.env, { ORIGIN: origin, MODEL_NAME: '', MODEL_KEY: '', MODEL_URL: '' })
-  live.on('request', application(db, false))
+  Object.assign(process.env, {
+    BILLING_MODE: 'stripe',
+    STRIPE_LIVE: 'false',
+    STRIPE_PRICE_ID: 'price_browser',
+    AI_CALLS_PER_PERIOD: '500',
+    DAILY_MODEL_CALLS: '100',
+  })
+  // The fixture cannot contact Stripe. Exercise the same paid-plan UI a hosted admin sees.
+  live.on('request', application(db, false, undefined, {}))
   const repo = { id: '708', installation: '77', name: 'small-team/shop', branch: 'main' }
   await db.all("insert into sessions values($1,$2,now()+interval '15 minutes')", [
     hash('browser'),
-    JSON.stringify({ login: 'sam', repos: [repo] }),
+    JSON.stringify({ login: 'sam', userId: '2', repos: [repo] }),
   ])
   await page.context().addCookies([{ name: 'sid', value: 'browser', url: origin }])
   await page.goto(origin)
@@ -180,10 +188,22 @@ try {
   await checkReview('success')
   await click('Settings')
   assert.equal(await mixed.isChecked(), true)
+  await wait('AI subscription · Test mode')
+  await page.getByLabel('Daily AI request limit').fill('12')
+  await click('Save daily limit')
+  await wait('Daily limit saved.')
+  assert.equal((await db.one("select model_limit from repos where id='708'")).model_limit, 12)
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
+  if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + '/billing.png' })
+  await page.setViewportSize({ width: 1280, height: 940 })
   await mixed.uncheck()
   await ai.check()
   await click('Save review method')
   await wait('Review method saved. Rechecking open changes.')
+  await page.getByText(/AI review is on hold. Activate the plan/).waitFor()
+  await checkReview('failure')
+  assert.match(checks.at(-1).output.summary, /active subscription/)
   assert.equal((await db.one("select verifier from repos where id='708'")).verifier, 'model')
   assert.equal((await db.one("select mixed from repos where id='708'")).mixed, false)
   assert.equal(await db.one("select actor from attestations where repo='708'"), undefined)
@@ -195,6 +215,29 @@ try {
   await click('Save team access')
   await wait('Team access updated.')
   await checkReview('failure')
+  // A reinstall keeps the earlier payer's portal accessible without mixing up the two accounts.
+  const oldAccount = 'b1704c73-e557-4027-9a07-d54275429eab'
+  const newAccount = 'e91141f7-3d7f-40e0-a2f4-c82dd962c241'
+  await db.all(
+    `insert into subscriptions(id,repo,installation,live,payer,customer,checkout_key,state,price,period_start,period_end,checked)
+     values ($1,'708','76',false,'2','cus_old',$1,'active','price_browser',now(),now()+interval '1 month',now()),
+            ($2,'708','77',false,'2','cus_current',$2,'active','price_browser',now(),now()+interval '1 month',now())`,
+    [oldAccount, newAccount],
+  )
+  await page.route('**/api/billing/*/portal', (route) =>
+    route.fulfill({ status: 409, json: { error: 'Test portal' } }),
+  )
+  await page.reload()
+  await page.getByText(/Check for recurring payments/).waitFor()
+  for (const [name, id] of [
+    ['Check previous installation #76 · active', oldAccount],
+    ['Manage subscription and invoices', newAccount],
+  ]) {
+    const request = page.waitForRequest('**/api/billing/*/portal')
+    await click(name)
+    assert.equal((await request).url(), origin + '/api/billing/' + id + '/portal')
+  }
+  console.log('Previous and current installations opened separate billing portals.')
   await db.all("insert into sessions values($1,$2,now()+interval '15 minutes')", [
     hash('writer'),
     JSON.stringify({ login: 'kim', userId: '7', repos: [{ ...repo, role: 'reviewer' }] }),

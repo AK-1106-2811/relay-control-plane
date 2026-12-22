@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { ShieldCheck, Bot, ClipboardCopy, ExternalLink } from 'lucide-react'
 
-export function VerificationChoice({ provider, value, onChange, mixed, onMixed }) {
+export function VerificationChoice({ provider, value, onChange, mixed, onMixed, billing }) {
   return (
     <>
       <fieldset className="verify-options">
@@ -33,6 +33,12 @@ export function VerificationChoice({ provider, value, onChange, mixed, onMixed }
           <span>
             <Bot size={17} />
             AI-assisted review
+            {billing && (
+              <small>
+                Paid per repository · {billing.limit.toLocaleString()} requests per month. Manage billing
+                in Settings. Selecting this option makes no payment.
+              </small>
+            )}
             <small>
               {provider ? (
                 <>
@@ -73,7 +79,7 @@ export function VerifySettings(props) {
     </>
   )
 }
-function MethodSettings({ repo, provider, mutate, busy, setToast }) {
+function MethodSettings({ repo, provider, mutate, busy, setToast, billing }) {
   const changed = repo.verifier === 'model' && (!provider || repo.provider_id !== provider.id)
   const [value, set] = useState(changed ? 'core' : repo.verifier)
   const [mixed, setMixed] = useState(repo.mixed)
@@ -86,6 +92,7 @@ function MethodSettings({ repo, provider, mutate, busy, setToast }) {
         </p>
       )}
       <VerificationChoice
+        billing={billing}
         value={value}
         provider={provider}
         onChange={set}
@@ -144,7 +151,7 @@ function TeamSettings({ repo, mutate, busy, setToast }) {
   )
 }
 
-export function ReviewInbox({ data, user, mutate, busy, signOut, connect, error }) {
+export function ReviewInbox({ data, user, mutate, busy, signOut, connect, error, subscriptions }) {
   const { repo, pulls } = data
   const [notice, show] = useState('')
   const [adding, add] = useState(false)
@@ -204,6 +211,7 @@ export function ReviewInbox({ data, user, mutate, busy, signOut, connect, error 
           </button>
         )}
       </section>
+      {subscriptions}
       {(error || notice) && (
         <p role="status" className="review-proof">
           {error || notice}

@@ -4,6 +4,7 @@ import { seed } from './demo.js'
 import { workers } from './worker.js'
 import { validateProvider } from './core.js'
 import { queueTimer } from './leases.js'
+import { billingClient, billingTimer } from './billing.js'
 const env = process.env
 const demo = (env.MODE || 'demo') === 'demo'
 if (!demo) {
@@ -33,11 +34,13 @@ if (!demo) {
   )
     throw new Error('Use HTTPS, canonical origin and strong webhook secret')
 } else if (env.NODE_ENV === 'production') throw new Error('Set MODE=live for production')
+const stripe = demo ? null : billingClient()
 const db = await connect(demo ? null : env.DATABASE_URL, demo ? env.DEMO_DIR : undefined)
 if (demo) await seed(db)
 const stop = demo ? async () => {} : workers(db)
 const stopQueue = queueTimer(db)
-const server = application(db, demo).listen(
+const stopBilling = billingTimer(db, stripe)
+const server = application(db, demo, undefined, stripe).listen(
   Number(env.PORT || 4310),
   demo ? '127.0.0.1' : '0.0.0.0',
   () => console.log('Relay ' + (demo ? 'demo' : 'live') + ' listening on ' + server.address().port),
@@ -46,6 +49,7 @@ async function shutdown() {
   server.close()
   await stop()
   await stopQueue()
+  await stopBilling()
   await db.close()
 }
 process.once('SIGINT', shutdown)

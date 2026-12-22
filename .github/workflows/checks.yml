@@ -26,7 +26,10 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
-      - run: node --test tests/relay.test.js
+      - name: Check PostgreSQL workflows and concurrent requests
+        run: |
+          node --test --test-concurrency=3 tests/*.test.js
+          node tests/burst.mjs
         env:
           RELAY_TEST_DB: postgresql://postgres:relaytest@localhost/relay_ci
       - run: node tests/browser.mjs

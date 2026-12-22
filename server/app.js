@@ -3,6 +3,7 @@ import { decide, resume, removeRule, instructions } from './conflicts.js'
 import helmet from 'helmet'
 import cookieParser from 'cookie-parser'
 import { rateLimit } from 'express-rate-limit'
+import { RequestStore } from './rate.js'
 import { z } from 'zod'
 import { resolve } from 'node:path'
 import { token, hash, fail, enqueue, lock, log } from './db.js'
@@ -10,8 +11,10 @@ import { addAgent, reserve, release, snapshot, revoke, duration, cancelWait, han
 import { signature, signIn, register, ingest, appClient } from './github.js'
 import { template, inspect } from './protection.js'
 import { attest, engine, provider, setVerifier } from './core.js'
+import { billingClient, accounts, checkout, billingWebhook, portal, refreshBilling } from './billing.js'
+import { subscription, periodLimit, liveMode, setBudget } from './meter.js'
 
-export function application(db, demo, receive = ingest) {
+export function application(db, demo, receive = ingest, stripe = demo ? null : billingClient()) {
   const app = express()
   const env = process.env
   const origin = demo ? 'http://127.0.0.1:' + (env.PORT || 4310) : env.ORIGIN
@@ -33,6 +36,15 @@ export function application(db, demo, receive = ingest) {
     await db.one('select 1')
     res.json({ ok: true })
   })
+  if (stripe)
+    app.post(
+      '/webhooks/stripe',
+      express.raw({ type: 'application/json', limit: '1mb', inflate: false }),
+      async (req, res) => {
+        await billingWebhook(db, stripe, req.body, req.get('stripe-signature'))
+        res.sendStatus(200)
+      },
+    )
   if (!demo)
     app.post(
       '/webhooks/github',
@@ -54,6 +66,7 @@ export function application(db, demo, receive = ingest) {
     rateLimit({
       windowMs: 60000,
       limit: 300,
+      ...(!demo && { store: new RequestStore(db, 'api') }),
       standardHeaders: true,
       legacyHeaders: false,
       message: { error: 'Too many requests. Retry shortly.' },
@@ -142,11 +155,30 @@ export function application(db, demo, receive = ingest) {
       repos,
       connected,
       demo,
+      billing:
+        stripe && !req.user.practice
+          ? { limit: periodLimit(), live: liveMode(), accounts: await accounts(db, req.user) }
+          : null,
       provider: demo || req.user.practice ? null : provider(),
       install: demo ? null : 'https://github.com/apps/' + env.GH_APP_SLUG + '/installations/new',
     })
   })
   app.get('/api/adapter', (req, res) => res.download(resolve('bin/relay.js'), 'relay.js'))
+  const paymentLimit =
+    stripe &&
+    rateLimit({
+      windowMs: 60000,
+      limit: 12,
+      store: new RequestStore(db, 'billing'),
+      keyGenerator: (req) => String(req.user.userId),
+      standardHeaders: true,
+      legacyHeaders: false,
+      message: { error: 'Too many billing requests. Retry in a minute.' },
+    })
+  if (stripe)
+    app.post('/api/billing/:id/portal', paymentLimit, async (req, res) => {
+      res.json(await portal(db, stripe, req.params.id, req.user))
+    })
   app.post('/api/logout', async (req, res) => {
     await db.all('delete from sessions where id=$1', [hash(req.cookies.sid || '')])
     res.clearCookie('sid', cookie).json({ ok: true })
@@ -191,14 +223,34 @@ export function application(db, demo, receive = ingest) {
       })
       return res.json({ ok: true })
     }
-    if (!(await db.one('select id from repos where id=$1 and not disabled', [req.repo.id])))
+    if (
+      !(await db.one(
+        'select id from repos where id=$1 and not disabled and installation is not distinct from $2',
+        [req.repo.id, req.repo.installation ?? null],
+      ))
+    )
       fail(404, 'Connect this repository first')
     next()
   })
   app.get('/api/repos/:repo', async (req, res) => {
     const data = await snapshot(db, req.repo.id)
+    if (stripe && !req.user.practice) data.plan = await subscription(db, data.repo, req.user.userId)
     data.repo.verifier = req.user.practice ? 'lesson' : engine(data.repo)
     res.json(data)
+  })
+  if (stripe) {
+    app.post('/api/repos/:repo/checkout', paymentLimit, async (req, res) => {
+      res.json(await checkout(db, stripe, req.repo, req.user))
+    })
+    app.post('/api/repos/:repo/billing/refresh', paymentLimit, async (req, res) => {
+      await refreshBilling(db, stripe, req.repo, req.user)
+      res.json({ ok: true })
+    })
+  }
+  app.post('/api/repos/:repo/budget', async (req, res) => {
+    if (demo || req.user.practice) fail(409, 'Budgets require a live repository.')
+    await db.tx((t) => setBudget(t, req.repo.id, req.body, req.user.login))
+    res.json({ ok: true })
   })
   app.post('/api/repos/:repo/verifier', async (req, res) => {
     if (demo || req.user.practice) fail(409, 'Choose a policy on a live repository.')

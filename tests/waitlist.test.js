@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { connect } from '../server/db.js'
+import { connect } from './database.js'
 import { addAgent, reserve, release, cancelWait, promoteDue, revoke } from '../server/leases.js'
 import { instructions } from '../server/conflicts.js'
 
