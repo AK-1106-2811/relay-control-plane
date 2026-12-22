@@ -1,5 +1,5 @@
 import express from 'express'
-import { decide, resume, removeRule, instructions } from './conflicts.js'
+import { decide, resume, removeRule, instructions, acknowledge, checkWork } from './conflicts.js'
 import helmet from 'helmet'
 import cookieParser from 'cookie-parser'
 import { rateLimit } from 'express-rate-limit'
@@ -365,7 +365,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     res.json({ ok: true })
   })
   app.post('/api/repos/:repo/resume/:num', async (req, res) => {
-    await req.workspace((t) => resume(t, req.repo.id, req.params.num, req.user.login))
+    await req.workspace((t) => resume(t, req.repo.id, req.params.num, req.user.login, req.body.pauseId))
     res.json({ ok: true })
   })
   app.post('/api/repos/:repo/rules/:id/remove', async (req, res) => {
@@ -413,6 +413,14 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
   )
   app.get('/v1/status', async (req, res) =>
     res.json(await req.workspace((t) => instructions(t, req.owner))),
+  )
+  app.post('/v1/leases/:id/ack', async (req, res) =>
+    res.json(
+      await req.workspace((t) => acknowledge(t, req.repo.id, req.owner, req.params.id, req.body)),
+    ),
+  )
+  app.post('/v1/leases/:id/check', async (req, res) =>
+    res.json(await req.workspace((t) => checkWork(t, req.owner, req.params.id, req.body))),
   )
   for (const path of ['/api/repos/:repo/leases', '/v1/leases']) {
     app.post([path, path + '/:id/renew'], async (req, res) => {

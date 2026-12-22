@@ -115,6 +115,8 @@ Two agents competing for one file can use **New lease → Wait in line**. The da
 
 ### 4. Require the check
 
+An agent runner can use [the edit check and pause receipt](AGENTS-GUIDE.md#checking-an-edit-and-acknowledging-a-pause) before editing or pushing. In **Conflicts → Paused work**, check whether the agent has acknowledged the pause and whether the observed commit differs from the one at pause time. Older adapters will stay unacknowledged. A receipt alone cannot establish that a process stopped. Check the branch and runner logs before resuming. Each resume confirmation is tied to a specific pause.
+
 Open one small PR from the returned branch with `Fixes #123` in its description. Wait for **Relay / verification**. Under **Settings** download the disabled ruleset, import it in GitHub, inspect the target and required checks, add your existing CI requirements and activate it. Keep bypass privileges limited. The template ties the check to the App ID. Verify using **Check active rules**. This inspects the first 100 active branch rules. It cannot certify bypass policies or classic protections.
 
 [GitHub's ruleset guide](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository) describes importing rules. [The rules API](https://docs.github.com/en/rest/repos/rules) documents integration IDs. GitHub plan restrictions apply.

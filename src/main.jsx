@@ -1089,7 +1089,8 @@ function AgentSetup({ id }) {
       <CopyBox value="node relay.js status" />
       <p>
         For MCP, set the command to node and give it two arguments, the full path to relay.js and then
-        mcp. Call relay_status before editing.
+        mcp. Read relay_status and call relay_check with the branch and files before editing. If Relay
+        says STOP, pause the task and send relay_ack.
       </p>
     </>
   )
@@ -1902,10 +1903,11 @@ function Conflicts() {
       )
         pairs.push({ a: p, b: other, link })
     }
-  const action = (path, msg) => async () => {
-    if (confirm !== path) return request(path)
+  const action = (path, msg, pauseId) => async () => {
+    const key = pauseId || path
+    if (confirm !== key) return request(key)
     try {
-      await mutate(path, {}, msg)
+      await mutate(path, pauseId ? { pauseId } : {}, msg)
       request('')
     } catch (e) {
       setToast(e.message)
@@ -1969,14 +1971,28 @@ function Conflicts() {
         </div>
         {holds.map((h) => {
           const path = '/resume/' + h.num
+          const pull = pulls.find((p) => p.num === h.num)
+          const receipts = Object.values(h.receipts)
           return (
-            <div className="listitem" key={path}>
+            <div className="listitem" key={h.pause_id}>
               <Pause />
               <div>
                 <b>
-                  #{h.num} · {pulls.find((p) => p.num === h.num)?.title}
+                  #{h.num} · {pull?.title}
                 </b>
                 <small>{h.reason}</small>
+                <small>Paused {new Date(h.created).toLocaleString()}</small>
+                {!receipts.length && <small>Waiting for agent acknowledgement</small>}
+                {receipts.map(({ name, at }, i) => (
+                  <small key={i}>
+                    {name} acknowledged the pause {new Date(at).toLocaleString()}
+                  </small>
+                ))}
+                {h.pause_sha && pull?.sha && h.pause_sha !== pull.sha && (
+                  <small className="warn">
+                    The commit changed during this pause. Check the latest version before resuming.
+                  </small>
+                )}
                 {!user.demo && (
                   <a
                     className="link"
@@ -1989,8 +2005,8 @@ function Conflicts() {
                 )}
               </div>
               <div className="end">
-                <Button disabled={busy} onClick={action(path, 'Pause cleared')}>
-                  {confirm === path ? 'Confirm' : 'Resume'}
+                <Button disabled={busy} onClick={action(path, 'Pause cleared', h.pause_id)}>
+                  {confirm === h.pause_id ? 'Confirm' : 'Resume'}
                 </Button>
               </div>
             </div>
@@ -1998,7 +2014,8 @@ function Conflicts() {
         })}
         <p className="explain">
           After three consecutive commits fail the same type of review, Relay stops renewals for that
-          issue and tells the agent to wait. Resolve the problem before resuming.
+          issue and tells the agent to wait. An acknowledgement means the agent reported receiving the
+          pause. Check the branch for new commits before resuming.
         </p>
       </section>
       <section className="panel">

@@ -6,6 +6,7 @@ import { once } from 'node:events'
 import { application } from '../server/app.js'
 import { seed } from '../server/demo.js'
 import { reserve } from '../server/leases.js'
+import { acknowledge } from '../server/conflicts.js'
 import { runOne } from '../server/worker.js'
 const db = await connect()
 await seed(db)
@@ -43,6 +44,21 @@ try {
   await click('Compare fixes')
   await page.getByLabel('Prevent this file pair from racing again').check()
   await click('Pause #244 and link files')
+  await wait('Waiting for agent acknowledgement')
+  const paused = await db.one(
+    `select l.id,l.agent,h.pause_id from leases l join holds h on h.repo=l.repo and h.branch=l.branch where h.repo='demo' and h.num=244`,
+  )
+  await db.tx((tx) => acknowledge(tx, 'demo', paused.agent, paused.id, { pauseId: paused.pause_id }))
+  await db.all("update pulls set sha='updated' where repo='demo' and num=244")
+  await page.reload()
+  await page
+    .getByText(/acknowledged the pause/)
+    .first()
+    .waitFor()
+  await page.getByText(/The commit changed during this pause/).waitFor()
+  if (process.env.SHOTS)
+    await page.screenshot({ path: process.env.SHOTS + '/pause.png', fullPage: true })
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
   await wait('Resume')
   await click('Resume')
   await click('Confirm')

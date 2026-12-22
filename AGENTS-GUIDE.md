@@ -21,12 +21,29 @@ Key expiry follows the usual reservation rules. A commit seen on time can finish
 ```sh
 node bin/relay.js reserve 42 src/cart/ tests/cart.test.ts
 node bin/relay.js status
+node bin/relay.js check LEASE_UUID ASSIGNED_BRANCH src/cart/total.ts tests/cart.test.ts
 node bin/relay.js list
 node bin/relay.js renew LEASE_UUID 60
 node bin/relay.js release LEASE_UUID
 ```
 
 The reserve command prints the UUID, branch and expiration. Create the returned branch from an up-to-date base after acquisition. Use the exact closing reference in the PR body. Set `RELAY_REQUEST_KEY` to a stable per-attempt identifier when retrying a lost reservation response. Change that identifier when starting a new assignment. Exit code 3 means collision, 1 means failure.
+
+## Checking an edit and acknowledging a pause
+
+Connect the runner's pre-edit or pre-push step to `check`. Download a fresh adapter from the agent dialog if yours predates these commands. Pass the lease ID from the reservation, the actual checked-out branch, and **all** the files about to change. Include both names for a rename. Use relative filenames with forward slashes. Send at most 500 files and stay within 64 KB of JSON.
+
+In this example the runner already has the lease ID in `LEASE_ID`. The check exits with zero only after Relay confirms a matching assignment that has time left. Run the edit only if this step succeeds.
+
+```sh
+branch=$(git branch --show-current) || exit 1
+node bin/relay.js check "$LEASE_ID" "$branch" src/cart/total.ts tests/cart.test.ts || exit 1
+```
+
+- If the check fails, stop and read `node bin/relay.js status`. A successful status command alone does not authorize an edit. Repeat the check for each step. An old response cannot protect a later edit.
+- For `STOP`, halt the work and run `node bin/relay.js ack LEASE_UUID PAUSE_ID` with the matching `id` and `pauseId`. It is safe to repeat the receipt. Remain stopped. A maintainer can resume the issue. Read status and check again before continuing.
+- For `REVIEW_FEEDBACK`, inspect the failed check or correction and compare the returned commit with the current PR head. Set `RELAY_REVIEWED` to that task's `reviewId` for the retry check only. MCP clients pass `reviewed` instead. A different review or pending sync requires a fresh check. The ID identifies the review and cannot prove someone read it.
+- Relay validates the supplied filenames and branch against its current database. The runner must read the real branch and all intended paths, prevent edits outside the worktree and handle links safely. Relay cannot inspect local files, prevent a program from skipping a check, or see a GitHub change before it receives it.
 
 ## Waiting for busy files
 
@@ -51,7 +68,7 @@ Configure your client to run the local script over [MCP stdio](https://modelcont
 }
 ```
 
-The adapter supports the 2025-06-18 protocol and [tool calls](https://modelcontextprotocol.io/specification/2025-06-18/server/tools). It exposes `relay_reserve`, `relay_list`, `relay_status`, `relay_renew`, `relay_cancel` and `relay_release`. The server reads newline-delimited JSON-RPC on stdin and returns responses on stdout.
+The adapter supports the 2025-06-18 protocol and [tool calls](https://modelcontextprotocol.io/specification/2025-06-18/server/tools). It exposes `relay_reserve`, `relay_list`, `relay_status`, `relay_check`, `relay_ack`, `relay_renew`, `relay_cancel` and `relay_release`. The server reads newline-delimited JSON-RPC on stdin and returns responses on stdout.
 
 ## Runner policy
 
@@ -72,6 +89,8 @@ Send `Authorization: Bearer AGENT_KEY`. POST requests require `Content-Type: app
 | `POST /v1/leases` | `{"issue":42,"paths":["src/cart/"],"ttl":60,"requestKey":"cart-42-v1"}` |
 | `GET /v1/leases` | Active leases belonging to this agent |
 | `GET /v1/status` | Instructions for active leases, waiting requests and linked open work |
+| `POST /v1/leases/UUID/check` | `{"branch":"ASSIGNED_BRANCH","paths":["src/cart/total.ts"]}` and optionally `reviewed`. Require HTTP 200, `allowed: true`, matching ID and branch, and a future expiry. |
+| `POST /v1/leases/UUID/ack` | `{"pauseId":"PAUSE_UUID"}` records receipt of the current pause. The response still says `STOP`. |
 | `POST /v1/leases/UUID/cancel` | `{}` cancels a pending request owned by this agent |
 | `POST /v1/leases/UUID/renew` | `{"ttl":60}` extends to at least 60 minutes from now |
 | `POST /v1/leases/UUID/release` | `{}` relinquishes ownership |

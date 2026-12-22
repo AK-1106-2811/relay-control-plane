@@ -188,7 +188,8 @@ try {
     const name = keep ? 'B' : 'A'
     await run('pause' + name, [0, 1], keep ? ['Blocked', 'Overlap'] : ['Overlap', 'Blocked'])
     assert.equal(data.reviews['pause' + name][pause].action, 'STOP')
-    await db.tx((t) => resume(t, id, 101 + pause, 'Lab'))
+    const hold = await db.one('select pause_id from holds where repo=$1 and num=$2', [id, 101 + pause])
+    await db.tx((t) => resume(t, id, 101 + pause, 'Lab', hold.pause_id))
     await run('withdraw' + name, [keep], ['Verified'])
     if (!keep) await run('both', [0, 1], ['Overlap', 'Overlap'])
   }

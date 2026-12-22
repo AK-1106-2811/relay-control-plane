@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { lock, fail, enqueue, log } from './db.js'
+import { lock, fail, enqueue, log, hash } from './db.js'
+import { covered, normalize, handoff } from './leases.js'
 
 const choice = z.object({
   keep: z.number().int().positive(),
@@ -42,14 +43,10 @@ export async function decide(db, id, data, actor) {
   )
     fail(409, 'A decision already affects this work. Resume it before changing course.')
   const reason = `Pause #${d.pause}. Coordinate with #${d.keep} before resuming. Preserve unique tests and requirements from #${stop.issue}.`
-  await db.all('insert into holds(repo,num,branch,issue,reason,keep) values($1,$2,$3,$4,$5,$6)', [
-    id,
-    d.pause,
-    stop.branch,
-    stop.issue,
-    reason,
-    d.keep,
-  ])
+  await db.all(
+    'insert into holds(repo,num,branch,issue,reason,keep,pause_sha) values($1,$2,$3,$4,$5,$6,$7)',
+    [id, d.pause, stop.branch, stop.issue, reason, d.keep, stop.sha],
+  )
   if (d.pair) {
     const [a, b] = d.pair
     if (
@@ -74,15 +71,17 @@ export async function decide(db, id, data, actor) {
   )
   if (id !== 'demo') await enqueue(db, id)
 }
-export async function resume(db, id, num, actor) {
+export async function resume(db, id, num, actor, pauseId) {
   await lock(db, id)
-  const r = await db.one('delete from holds where repo=$1 and num=$2 returning num', [
+  const r = await db.one('delete from holds where repo=$1 and num=$2 and pause_id=$3 returning num', [
     id,
     z.coerce.number().int().positive().parse(num),
+    z.uuid().parse(pauseId),
   ])
-  if (!r) fail(404, 'No active pause')
+  if (!r) fail(409, 'Pause changed. Refresh and review the current pause.')
   await db.all('delete from strikes where repo=$1 and num=$2', [id, num])
   await log(db, id, 'resume', actor + ' resumed #' + num)
+  await handoff(db, id)
   if (id !== 'demo') await enqueue(db, id)
 }
 export async function removeRule(db, id, rule, actor) {
@@ -106,30 +105,109 @@ export async function recordReview(db, id, pr, lease, status) {
   if (counter.count >= 3 && status !== 'Verified') {
     const reason = `Three consecutive revisions failed with “${status}”. Stop retries until a maintainer resumes this PR.`
     const row = await db.one(
-      `insert into holds(repo,num,branch,issue,reason) values($1,$2,$3,$4,$5)
+      `insert into holds(repo,num,branch,issue,reason,pause_sha) values($1,$2,$3,$4,$5,$6)
   on conflict do nothing returning num`,
-      [id, pr.number, pr.head.ref, lease.issue, reason],
+      [id, pr.number, pr.head.ref, lease.issue, reason, pr.head.sha],
     )
     if (row) await log(db, id, 'loop', 'Paused #' + pr.number + ' after three failing revisions')
   }
 }
-export async function instructions(db, agent) {
+// A later assignment for the same issue must also observe a pause, even
+// when the original branch's reservation has already expired.
+const affected = `h.repo=l.repo and (h.branch=l.branch or
+  (h.issue=l.issue and l.released is null and l.expires>clock_timestamp()))`
+
+export async function acknowledge(db, repo, agent, leaseId, input) {
+  const { pauseId } = z.object({ pauseId: z.uuid() }).strict().parse(input)
+  await lock(db, repo)
+  const row = await db.one(
+    `select h.num,l.id,h.receipts->l.id::text as receipt,a.name
+    from leases l join agents a on a.id=l.agent join holds h on ${affected}
+    where l.repo=$1 and l.agent=$2 and l.id=$3 and h.pause_id=$4`,
+    [repo, agent, z.uuid().parse(leaseId), pauseId],
+  )
+  if (!row) fail(409, 'Pause is no longer current for this reservation. Read status again.')
+  if (row.receipt) return { action: 'STOP', pauseId, acknowledgedAt: row.receipt.at }
+  const saved = await db.one(
+    `update holds set receipts=receipts ||
+    jsonb_build_object($3::text,jsonb_build_object('name',$4::text,'at',clock_timestamp()))
+    where repo=$1 and pause_id=$2 returning receipts->$3::text as receipt`,
+    [repo, pauseId, row.id, row.name],
+  )
+  await log(db, repo, 'handoff', row.name + ' acknowledged the pause on #' + row.num)
+  return { action: 'STOP', pauseId, acknowledgedAt: saved.receipt.at }
+}
+
+export async function instructions(db, agent, leaseId = null) {
   const leases = await db.all(
     `select l.id,l.issue,l.branch,l.expires,l.paths,p.num,p.status,h.reason,h.keep,
- case when p.status='Changes requested' and h.num is null and l.released is null and l.expires>now()
+ h.pause_id as "pauseId",h.receipts->l.id::text->>'at' as "acknowledgedAt",
+ p.sha as commit,p.detail->>'digest' as digest,p.detail->'request'->>'id' as request_id,
+ case when p.status='Changes requested' and h.num is null and l.released is null and l.expires>clock_timestamp()
  then jsonb_build_object('commit',p.sha,'reviewer',p.detail->'request'->>'actor','note',p.detail->'request'->>'note')
  end as feedback,
- case when h.num is not null then 'STOP' when l.expires<=now() or l.released is not null then 'RENEW_OR_RESERVE'
+ case when h.num is not null then 'STOP' when l.expires<=clock_timestamp() or l.released is not null then 'RENEW_OR_RESERVE'
+ when p.detail->>'paused'='true' then 'WAIT'
  when p.status='Verified' then 'WAIT_FOR_MERGE' when p.status in ('Verifying','Error','Needs review') then 'WAIT'
- when p.status='Overlap' then 'COORDINATE' when p.num is not null then 'REVIEW_FEEDBACK' else 'WORK' end as action
+ when p.status='Overlap' then 'COORDINATE' when p.num is null then 'WORK'
+ when p.status in ('Changes requested','Blocked','Spec drift') then 'REVIEW_FEEDBACK' else 'WAIT' end as action
  from leases l left join pulls p on p.repo=l.repo and p.branch=l.branch
- left join holds h on h.repo=l.repo and h.branch=l.branch
- where l.agent=$1 and ((l.released is null and l.expires>now()) or p.num is not null or h.num is not null) order by l.created desc`,
-    [agent],
+ left join holds h on ${affected}
+ where l.agent=$1 and ($2::uuid is null or l.id=$2) and ((l.released is null and l.expires>clock_timestamp()) or p.num is not null or h.num is not null) order by l.created desc`,
+    [agent, leaseId],
   )
+  const tasks = leases.map(({ digest, request_id, ...task }) => {
+    if (task.action === 'REVIEW_FEEDBACK' && task.commit && digest)
+      task.reviewId = hash(
+        JSON.stringify([task.id, task.num, task.commit, task.status, digest, request_id]),
+      )
+    return task
+  })
+  if (leaseId && tasks.length) return tasks
   const waiting = await db.all(
-    "select id,issue,paths,expires,'WAIT' as action,'Waiting for a reservation' as reason from waitlist where agent=$1 and expires>clock_timestamp()",
-    [agent],
+    "select id,issue,paths,expires,'WAIT' as action,'Waiting for a reservation' as reason from waitlist where agent=$1 and expires>clock_timestamp() and ($2::uuid is null or id=$2)",
+    [agent, leaseId],
   )
-  return [...leases, ...waiting]
+  return [...tasks, ...waiting]
+}
+
+const checkInput = z
+  .object({
+    branch: z.string().min(1).max(400),
+    paths: z.array(z.string().min(1).max(400)).min(1).max(500),
+    reviewed: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+  })
+  .strict()
+export async function checkWork(db, agent, id, input) {
+  const { branch, paths, reviewed } = checkInput.parse(input)
+  const rows = await instructions(db, agent, z.uuid().parse(id))
+  if (!rows.length) fail(404, 'No current reservation for this agent. Read status again.')
+  const pause = rows.find((r) => r.action === 'STOP')
+  if (pause) fail(423, pause.reason, { action: 'STOP', pauseId: pause.pauseId })
+  if (rows.length !== 1)
+    fail(409, 'Multiple proposals share the reservation. Coordinate before editing.')
+  const [row] = rows
+  if (row.action === 'REVIEW_FEEDBACK') {
+    if (
+      await db.one(
+        `select 1 from jobs j join leases l on l.repo=j.repo
+      where l.id=$1 and j.target='sync'`,
+        [row.id],
+      )
+    )
+      fail(423, 'A review update is pending. Check again after it finishes.', { action: 'WAIT' })
+    if (!row.reviewId || reviewed !== row.reviewId)
+      fail(409, 'Read the latest review and check its revision before retrying.', { action: row.action })
+  } else if (row.action !== 'WORK' || reviewed) {
+    fail(423, 'Read the current assignment before editing.', { action: row.action })
+  }
+  if (row.branch !== branch) fail(409, 'Use the assigned branch.')
+  for (const path of paths) {
+    if (normalize(path).endsWith('/') || !covered(row.paths, path))
+      fail(409, 'Check individual files within the reserved paths.')
+  }
+  return { allowed: true, action: row.action, id: row.id, branch, expires: row.expires }
 }

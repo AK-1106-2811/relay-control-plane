@@ -36,7 +36,7 @@ Use one test repository and one team. Compare two similar periods with the same 
 | Question | Measurement |
 | --- | --- |
 | Did the gate catch real conflicts? | Review a sample of flags and unflagged pairs. Count confirmed duplicates, contradictions, false positives and misses. |
-| Did work stop after a decision? | Compare the time of the pause with the last push on that branch. Check worker logs for acknowledgement. |
+| Did work stop after a decision? | Compare the pause and receipt times in Conflicts with the last push on that branch. Look for a changed commit in Relay activity. Verify actual behavior in the runner logs. |
 | Did a learned rule help? | Inspect each linked-path rejection and ask whether both changes could safely proceed. Retire overly broad rules. |
 | Did the team ship faster? | Compare median and tail time from first PR to accepted merge, plus human review minutes and reruns per accepted change. |
 | Is it economical? | Divide actual provider charges and hosting expenses by accepted changes. Track calls per repository and queue age. |

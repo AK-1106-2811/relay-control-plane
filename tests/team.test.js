@@ -100,7 +100,7 @@ async function setup(t, verifier = 'core') {
     assert.deepEqual(await db.all('select target,error from jobs'), [])
     return (await author()).pulls[0]
   }
-  return { db, base, author, admin, kim, pat, status, gold, pr, issue, checks, run, calls }
+  return { db, base, author, admin, kim, pat, status, gold, agent, pr, issue, checks, run, calls }
 }
 
 test('two administrators replacing one key receive only one usable replacement', async (t) => {
@@ -213,6 +213,75 @@ const confirm = '/reviews/2/confirm',
   withdraw = '/reviews/2/withdraw'
 const correction = 'Cover the empty cart case and check rounding.'
 const review = (p) => ({ note: 'Checked both totals and tests', digest: p.detail.digest })
+
+test('a newer commit on paused work remains blocked and the agent waits for a fresh review after resume', async (t) => {
+  const { pr, run, author, status, kim } = await setup(t)
+  pr.body = ''
+  for (const letter of ['a', 'b', 'c']) {
+    pr.head.sha = letter.repeat(40)
+    assert.equal((await run()).status, 'Blocked')
+  }
+  const [stopped] = await status()
+  assert.equal(stopped.action, 'STOP')
+  const { pauseId } = stopped
+  assert.ok(pauseId)
+  pr.body = 'Fixes #1'
+  pr.head.sha = 'd'.repeat(40)
+  assert.equal((await run()).status, 'Blocked')
+  const view = await author()
+  assert.equal(view.holds[0].pause_sha, 'c'.repeat(40))
+  assert.equal(view.holds[0].pause_id, pauseId)
+  assert.ok(view.events.some((row) => row.message.includes('different commit on #2 during the pause')))
+  await kim('/resume/2', { pauseId }, 403)
+  await author('/resume/2', { pauseId })
+  assert.equal((await status())[0].action, 'WAIT')
+  assert.equal((await run()).status, 'Needs review')
+  assert.equal((await status())[0].pauseId, null)
+})
+
+test('an edit check requires current review feedback and denies waiting, stale and released work', async (t) => {
+  const { db, base, status, agent, kim, author, run, pr } = await setup(t)
+  const [work] = await status()
+  const check = async (code, reviewed) => {
+    const res = await fetch(base + '/v1/leases/' + work.id + '/check', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + agent.key, 'content-type': 'application/json' },
+      body: JSON.stringify({ branch: work.branch, paths: ['cart.js'], reviewed }),
+    })
+    const out = await res.json()
+    assert.equal(res.status, code)
+    assert.equal(out.allowed === true, code === 200)
+    return out
+  }
+  assert.equal((await check(200)).action, 'WORK')
+  const first = await run()
+  assert.equal((await check(423)).action, 'WAIT')
+  await kim(request, { ...review(first), note: correction })
+  await run()
+  assert.equal((await check(409)).action, 'REVIEW_FEEDBACK')
+  const [{ reviewId }] = await status()
+  assert.ok(reviewId)
+  await check(200, reviewId)
+  await enqueue(db, '5')
+  assert.equal((await check(423, reviewId)).action, 'WAIT')
+  await run()
+  const { detail } = (await author()).pulls[0]
+  await kim(withdraw, { requestId: detail.request.id })
+  await check(423, reviewId)
+  const rerun = await run()
+  await kim(request, { ...review(rerun), note: 'Check rounding twice.' })
+  await run()
+  await check(409, reviewId)
+  const [fresh] = await status()
+  await check(200, fresh.reviewId)
+  pr.head.sha = 'b'.repeat(40)
+  await run()
+  await check(423, fresh.reviewId)
+  await db.all("update pulls set status='Verified' where repo='5'")
+  assert.equal((await check(423)).action, 'WAIT_FOR_MERGE')
+  await author('/leases/' + work.id + '/release', {})
+  assert.equal((await check(423)).action, 'RENEW_OR_RESERVE')
+})
 
 test('independent local review returns private feedback to the right agent, then requires fresh approval', async (t) => {
   const { db, author, admin, kim, pat, status, gold, pr, issue, checks, run } = await setup(t)

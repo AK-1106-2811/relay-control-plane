@@ -30,7 +30,8 @@ test('decision is revision-bound, reversible and prevents future collisions acro
     db.tx((c) => reserve(c, 'demo', {}, lease.agent, lease.id)),
     { status: 423 },
   )
-  await db.tx((c) => resume(c, 'demo', b.num, 'owner'))
+  const { pauseId } = await status()
+  await db.tx((c) => resume(c, 'demo', b.num, 'owner', pauseId))
   assert.equal((await status()).action, 'COORDINATE')
   await db.tx((c) => release(c, 'demo', lease.id))
   const reserveAgain = () =>

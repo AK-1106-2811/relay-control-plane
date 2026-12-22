@@ -7,10 +7,15 @@ async function call(op, input = {}) {
   if (url.protocol !== 'https:' && !['127.0.0.1', 'localhost'].includes(url.hostname))
     throw Error('Use an HTTPS Relay URL')
   if (!RELAY_TOKEN) throw Error('Set RELAY_TOKEN to the agent key')
-  const { id, ...body } = input
+  const { id: requestedId, ...body } = input
+  const id = typeof requestedId === 'string' ? requestedId.toLowerCase() : undefined
   const list = op === 'list' || op === 'status',
     create = op === 'reserve'
-  if (!create && !list && (!['renew', 'release', 'cancel'].includes(op) || !/^[0-9a-f-]{36}$/.test(id)))
+  if (
+    !create &&
+    !list &&
+    (!['renew', 'release', 'cancel', 'ack', 'check'].includes(op) || !/^[0-9a-f-]{36}$/.test(id))
+  )
     throw Error('Expected a lease UUID')
   const path = list || create ? '' : '/' + id + '/' + op
   const res = await fetch(url.origin + (op === 'status' ? '/v1/status' : '/v1/leases' + path), {
@@ -25,6 +30,15 @@ async function call(op, input = {}) {
     result.instructions =
       'Wait for relay_status to return WORK and a branch for this request ID. Do not edit while waiting.'
   if (!res.ok) throw Object.assign(Error(result.error), { result, code: res.status === 409 ? 3 : 1 })
+  if (
+    op === 'check' &&
+    (result.allowed !== true ||
+      result.id !== id ||
+      result.branch !== body.branch ||
+      result.action !== (body.reviewed ? 'REVIEW_FEEDBACK' : 'WORK') ||
+      !(Date.parse(result.expires) > Date.now()))
+  )
+    throw Error('Relay did not confirm a current reservation. Stop before editing.')
   if (result.lease) {
     result.instructions =
       'Use branch ' +
@@ -40,9 +54,35 @@ const ttl = { type: 'integer', minimum: 5, maximum: 1440, description: 'Minutes 
 const tools = [
   [
     'status',
-    'Read coordination decisions before every edit or retry. Obey STOP and WAIT actions.',
+    'Read coordination decisions before editing. Obey STOP and WAIT. After stopping, acknowledge the pause with relay_ack.',
     {},
     [],
+  ],
+  [
+    'check',
+    'Check the assigned branch and every intended file immediately before editing or pushing. Stop on any error. For retries read the review before providing its reviewId.',
+    {
+      id,
+      branch: { type: 'string', minLength: 1 },
+      paths: {
+        type: 'array',
+        items: { type: 'string' },
+        minItems: 1,
+        maxItems: 500,
+        description: 'Repository-relative filenames, including both sides of any rename.',
+      },
+      reviewed: {
+        type: 'string',
+        description: 'Current reviewId from status, only after reading feedback for this revision.',
+      },
+    },
+    ['id', 'branch', 'paths'],
+  ],
+  [
+    'ack',
+    'Acknowledge a STOP after pausing work. This records receipt only. Stay stopped until a maintainer resumes the task and a fresh check passes.',
+    { id, pauseId: { type: 'string', description: 'The pauseId received with STOP.' } },
+    ['id', 'pauseId'],
   ],
   [
     'reserve',
@@ -91,7 +131,7 @@ async function mcp() {
       result = {
         protocolVersion: '2025-06-18',
         capabilities: { tools: {} },
-        serverInfo: { name: 'relay', version: '1.0.0' },
+        serverInfo: { name: 'relay', version: '1.1.0' },
       }
     else if (method === 'ping') result = {}
     else if (method === 'tools/list') result = { tools }
@@ -114,24 +154,30 @@ async function mcp() {
 }
 try {
   if (action === 'mcp') await mcp()
-  else if (['reserve', 'list', 'status', 'renew', 'release', 'cancel'].includes(action)) {
+  else if (
+    ['reserve', 'list', 'status', 'renew', 'release', 'cancel', 'ack', 'check'].includes(action)
+  ) {
     const input =
-      action === 'reserve'
-        ? {
-            issue: Number(args[0]),
-            paths: args.slice(1),
-            requestKey: process.env.RELAY_REQUEST_KEY,
-            wait: process.env.RELAY_WAIT === '1',
-          }
-        : action === 'list'
-          ? {}
-          : { id: args[0], ttl: args[1] ? Number(args[1]) : undefined }
+      action === 'check'
+        ? { id: args[0], branch: args[1], paths: args.slice(2), reviewed: process.env.RELAY_REVIEWED }
+        : action === 'ack'
+          ? { id: args[0], pauseId: args[1] }
+          : action === 'reserve'
+            ? {
+                issue: Number(args[0]),
+                paths: args.slice(1),
+                requestKey: process.env.RELAY_REQUEST_KEY,
+                wait: process.env.RELAY_WAIT === '1',
+              }
+            : action === 'list'
+              ? {}
+              : { id: args[0], ttl: args[1] ? Number(args[1]) : undefined }
     const result = await call(action, input)
     console.log(JSON.stringify(result, null, 2))
     if (result.waiting) process.exitCode = 4
   } else {
     console.error(
-      'Usage: node bin/relay.js reserve ISSUE PATH... | list | status | cancel UUID | renew UUID [minutes] | release UUID | mcp',
+      'Usage: node bin/relay.js reserve ISSUE PATH... | list | status | check UUID BRANCH FILE... | ack UUID PAUSE_ID | cancel UUID | renew UUID [minutes] | release UUID | mcp',
     )
     process.exitCode = 2
   }

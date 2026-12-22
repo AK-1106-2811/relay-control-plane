@@ -196,7 +196,11 @@ async function load(db, repo, call, j) {
         issue,
         old,
         ...patch,
-        hold: holds.find((h) => h.num === pr.number),
+        hold: holds.find(
+          (h) =>
+            h.num === pr.number ||
+            (lease && h.issue === lease.issue && open.some((item) => item.number === h.num)),
+        ),
         request: requests.find((r) => r.num === pr.number && r.sha === pr.head.sha),
       }),
     )
@@ -329,6 +333,7 @@ export async function sync(db, j, repo, call, model) {
       request: x.request,
       contribution: x.contribution,
       reserved: x.reserved,
+      paused: Boolean(x.hold),
       fork: x.fork,
       author: x.pr.user?.id ? String(x.pr.user.id) : null,
       check: check?.id,
@@ -356,6 +361,13 @@ export async function sync(db, j, repo, call, model) {
           detail.author,
         ],
       )
+      if (x.hold && x.old && x.old.sha !== x.pr.head.sha)
+        await log(
+          t,
+          repo.id,
+          'handoff',
+          `Relay observed a different commit on #${x.pr.number} during the pause on #${x.hold.num}`,
+        )
       await persist(t, repo, x, 'Verifying', detail)
     })
   }

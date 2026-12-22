@@ -92,6 +92,10 @@ CREATE TABLE IF NOT EXISTS holds (
  repo text references repos on delete cascade, num int, branch text, issue int,
  reason text, keep int, created timestamptz default now(), primary key(repo,num)
 );
+ALTER TABLE holds ADD COLUMN IF NOT EXISTS pause_id uuid NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE holds ADD COLUMN IF NOT EXISTS pause_sha text;
+ALTER TABLE holds ADD COLUMN IF NOT EXISTS receipts jsonb NOT NULL DEFAULT '{}'::jsonb;
+CREATE UNIQUE INDEX IF NOT EXISTS pause_identity ON holds(pause_id);
 CREATE TABLE IF NOT EXISTS strikes (
  repo text references repos on delete cascade, num int, sha text, status text, count int,
  primary key(repo,num)
