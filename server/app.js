@@ -60,8 +60,9 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
         res.status(202).json({ result })
       },
     )
+  const protectedPaths = ['/api', '/auth', '/v1', '/login-lab.html', '/login-lab.js']
   app.use(
-    ['/api', '/auth', '/v1'],
+    protectedPaths,
     rateLimit({
       windowMs: 60000,
       limit: 300,
@@ -72,7 +73,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     }),
   )
   app.use(express.json({ limit: '64kb' }), cookieParser())
-  app.use(['/api', '/auth', '/v1'], (req, res, next) => {
+  app.use(protectedPaths, (req, res, next) => {
     res.set('Cache-Control', 'no-store')
     if (demo && !['localhost', '127.0.0.1', '[::1]'].includes(req.hostname)) fail(403, 'Loopback only')
     if (req.method !== 'GET') {
@@ -86,16 +87,24 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     next()
   })
   signInRoutes(app, db, demo, origin, cookie)
-  app.use('/api', async (req, res, next) => {
+  async function requireSession(req, res, next) {
     req.sessionId = hash(req.cookies.sid || '')
     const profile = demo
       ? { login: 'Alex Morgan', repos: [{ name: 'acme / storefront', id: 'demo' }] }
       : (await db.one('select profile from sessions where id=$1 and expires>now()', [req.sessionId]))
           ?.profile
+    if (!profile && req.path === '/login-lab.html')
+      return res
+        .status(401)
+        .type('html')
+        .send(
+          '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Relay practice</title><main style="font:1rem/1.6 system-ui;max-width:32rem;margin:10vh auto;padding:16px"><h1>Relay practice</h1><p>Sign in to Relay, then open the login exercise from Conflicts.</p><a href="/">Return to Relay</a></main></html>',
+        )
     if (!profile) fail(401, 'Sign in to continue')
     req.user = profile
     next()
-  })
+  }
+  app.use('/api', requireSession)
   app.get('/api/me', async (req, res) => {
     const ids = req.user.repos.map((r) => r.id)
     const active = await db.all(
@@ -373,8 +382,22 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
   app.use(['/api', '/auth', '/v1', '/webhooks'], (req, res) =>
     res.status(404).json({ error: 'Unknown endpoint' }),
   )
-  app.use(express.static(resolve('dist')))
-  app.get('/{*splat}', (req, res) => res.sendFile(resolve('dist/index.html')))
+  // Keep practice materials outside the public assets mount on hosted sites.
+  for (const file of ['login-lab.html', 'login-lab.js']) {
+    app.get(
+      '/' + file,
+      (req, res, next) => {
+        res.set('Cache-Control', 'private, no-store')
+        res.set('X-Robots-Tag', 'noindex')
+        return requireSession(req, res, next)
+      },
+      (req, res) => res.sendFile(resolve('dist', file)),
+    )
+  }
+  app.use('/assets', express.static(resolve('dist/assets'), { index: false, redirect: false }))
+  app.get('/icon.svg', (req, res) => res.sendFile(resolve('dist/icon.svg')))
+  app.get(['/', '/index.html'], (req, res) => res.sendFile(resolve('dist/index.html')))
+  app.use((req, res) => res.status(404).type('text').send('Page not found.'))
   app.use((err, req, res, next) => {
     if (err instanceof z.ZodError)
       return res

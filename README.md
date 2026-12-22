@@ -39,6 +39,8 @@ Open [the local dashboard](http://127.0.0.1:4310). The default server binds to l
 
 Open **Conflicts → Try a login conflict** or double-click `Relay-login-lab.html` in the downloaded source. Try each login, combine the two and choose which proposal to keep. The lab replays recorded checks and compares the selected login method against the allowed methods in your browser. The account is fictitious.
 
+Hosted copies require an active Relay session to open the exercise. If you see a sign-in message, return to Relay and open the exercise again after signing in. The loopback demo and standalone file still work offline.
+
 To regenerate the recordings locally, use Git 2.38+ and Node.js 24 after installing dependencies.
 
 ```sh
