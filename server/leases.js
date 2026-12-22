@@ -289,22 +289,22 @@ export async function release(db, repo, id, owner = null) {
 export async function snapshot(db, id) {
   const repo = await db.one('select * from repos where id=$1 and not disabled', [id])
   if (!repo) fail(404, 'Repository unavailable')
-  const [agents, leases, pulls, events, jobs, series] = await Promise.all([
-    db.all('select id,name,seen,revoked,last_contact from agents where repo=$1 order by seen desc', [
-      id,
-    ]),
-    db.all(
-      `select l.*,a.name from leases l join agents a on l.agent=a.id where l.repo=$1 and released is null and expires>clock_timestamp() order by created desc`,
-      [id],
-    ),
-    db.all('select * from pulls where repo=$1 order by updated desc,num desc', [id]),
-    db.all('select * from events where repo=$1 order by at desc limit 300', [id]),
-    db.all('select target,attempts,error,due,until_time from jobs where repo=$1', [id]),
-    db.all(
-      `select kind,floor(extract(epoch from (now()-at))/3600)::int as hour,count(*)::int as n from events where repo=$1 and at>now()-interval '24 hours' group by kind,hour`,
-      [id],
-    ),
-  ])
+  // A dashboard snapshot can run on one transaction-bound PostgreSQL client.
+  const agents = await db.all(
+    'select id,name,seen,revoked,last_contact from agents where repo=$1 order by seen desc',
+    [id],
+  )
+  const leases = await db.all(
+    `select l.*,a.name from leases l join agents a on l.agent=a.id where l.repo=$1 and released is null and expires>clock_timestamp() order by created desc`,
+    [id],
+  )
+  const pulls = await db.all('select * from pulls where repo=$1 order by updated desc,num desc', [id])
+  const events = await db.all('select * from events where repo=$1 order by at desc limit 300', [id])
+  const jobs = await db.all('select target,attempts,error,due,until_time from jobs where repo=$1', [id])
+  const series = await db.all(
+    `select kind,floor(extract(epoch from (now()-at))/3600)::int as hour,count(*)::int as n from events where repo=$1 and at>now()-interval '24 hours' group by kind,hour`,
+    [id],
+  )
   const history = await db.all(
     `select n as bucket,count(distinct l.agent)::int as workers,count(l.id)::int as held
  from generate_series(0,11) as h(n)

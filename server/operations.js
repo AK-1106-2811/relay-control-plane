@@ -9,6 +9,10 @@ async function gauges(db) {
     count(*) filter (where owner is not null and until_time<now()) as abandoned_jobs,
     coalesce(max(greatest(0,extract(epoch from now()-due))) filter
       (where owner is null or until_time<now()),0)::bigint as oldest_due_seconds,
+    (select count(*) from repos where not disabled and id<>'demo' and
+      coalesce(synced,created)<now()-interval '45 minutes') as stale_repositories,
+    (select count(*) from waitlist w join repos r on r.id=w.repo
+      where not r.disabled and w.expires>now()) as waiting_agents,
     (select count(*) from subscriptions where state='active' and
       (checked is null or checked<now()-interval '2 hours')) as stale_subscriptions
     from jobs`)
@@ -97,4 +101,26 @@ export function drain(server, stops, db) {
       })()
     return pending
   }
+}
+
+export function onShutdown(close, markDraining) {
+  let stopping = false
+  function shutdown() {
+    if (stopping) return
+    stopping = true
+    markDraining()
+    const deadline = setTimeout(() => {
+      console.error('Shutdown timed out. Outstanding jobs will resume after their claims expire.')
+      process.exit(1)
+    }, 25000)
+    deadline.unref()
+    close()
+      .catch(() => {
+        console.error('Failed to drain service')
+        process.exitCode = 1
+      })
+      .finally(() => clearTimeout(deadline))
+  }
+  process.on('SIGINT', shutdown)
+  process.on('SIGTERM', shutdown)
 }

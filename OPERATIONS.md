@@ -13,6 +13,7 @@ Run `server/index.js` in live mode with the settings in the README. Remote [Post
 - Use `GET /livez` for process liveness. Use `GET /readyz` or `/healthz` for database readiness. A failed or slow database check returns 503. Staging exposes liveness before registration and the full checks after setup.
 - For metrics, set a dedicated random base64url `METRICS_TOKEN` of 32 to 256 characters and send it as a bearer token over HTTPS to `GET /metrics`. Missing or invalid authorization returns 404. Keep the endpoint private. Request and server-error counters are per instance. Queue and subscription gauges cover the database and should be aggregated with max across replicas.
 - Investigate if `relay_oldest_due_seconds` exceeds 300 for five minutes, if abandoned jobs persist, if retries rise or if `relay_stale_subscriptions` is positive. Check database connectivity, GitHub deliveries, check permissions, provider status and quotas. Match the response's X-Request-Id to failed request logs. Never include tokens, headers or code in tickets.
+- Alert on a positive `relay_stale_repositories` for five minutes. It counts connected repositories without a successful sync for 45 minutes since their last success or initial connection. Check worker availability even if the queue looks empty. `relay_waiting_agents` counts unexpired waiting requests on active repositories. Check long waits against the current reservation and pause settings.
 - During shutdown the live service stops accepting work and waits for current handlers before closing PostgreSQL. Allow at least 30 seconds. The process exits after 25 seconds if necessary. A new worker can reclaim an unfinished job after its 150-second claim expires.
 
 ## Restore and rollback
@@ -21,3 +22,24 @@ Run `server/index.js` in live mode with the settings in the README. Remote [Post
 2. Restore to an empty isolated database using `pg_restore --exit-on-error --no-owner --no-privileges --dbname=relay_restore relay.dump`. Keep external traffic disabled. Verify counts, the latest job revisions, policies and tenant boundaries. CI repeats a disposable restore using synthetic work. Record restore time and data loss in an actual recovery exercise.
 3. If rollout fails, stop the new workers, revert the build and check readiness on the prior release. Use the existing database only if the schema remains compatible. A database rollback can discard newer changes. Reconcile post-backup writes and obtain approval before a cutover.
 4. Before reopening restored data, invalidate sessions, reconcile agent revocations, removed installations, subscriptions and usage with current records. Recheck open changes and missed webhook deliveries. Confirm recovery on a test repository before enabling enforcement. Configure off-site backup schedules, retention and alert destinations before onboarding paying teams.
+
+## Removing a repository and handling deletion requests
+
+Removing a repository, suspending the installation or uninstalling the app ends its current workspace. Signed GitHub events disable access, revoke agent keys, release reservations, invalidate affected sessions and stop queued work in a single transaction. Monitor GitHub delivery failures. If a replacement installation connects before the removal arrives, Relay separates the previous installation during connection. After a suspension or removal, sign in again, reconnect, choose a review policy and create new keys. Reinstalling the app does not restore old rules or approvals.
+
+At disconnect, Relay moves the remaining activity, agent names, reservation history, PR reports, review notes, rules, pauses and failure counts into `workspace_history`. Archives are private to database operators. Keep them until a verified owner requests deletion. The live dashboard, workers and agent APIs never read archives. Live event retention still applies up to the time of disconnection. Sessions, pending requests, model caches and key hashes are excluded. Usage counters retain their normal expiry. Billing records stay separate so payers can still manage subscriptions.
+
+For an owner request, verify the requester controlled the repository at the time of removal. Check the GitHub repository ID, prior installation ID and disconnection date against the request. A new owner's access alone is insufficient. A database operator can inspect counts without viewing private history.
+
+```sql
+SELECT archive_id, disconnected_at, kind, count(*)
+FROM workspace_history WHERE repo = $1 AND installation = $2
+GROUP BY archive_id, disconnected_at, kind ORDER BY disconnected_at, kind;
+```
+
+After confirming the archive IDs and scope with the owner, delete only those rows in a transaction using the three bound parameters below. Compare the affected count to the inventory before committing. Roll back any mismatch. Verify a zero result for the requested archive and record only the request identifier, scope, time and count in the operator log. Track deletion requests separately from backups and apply them again before reopening a restored database. Disclose backup expiry and operator contact details to teams before launch.
+
+```sql
+DELETE FROM workspace_history
+WHERE repo = $1 AND installation = $2 AND archive_id = $3;
+```

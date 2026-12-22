@@ -125,13 +125,11 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     res.cookie('sid', sid, { ...cookie, maxAge: 900000 }).redirect('/')
   })
   app.use('/api', async (req, res, next) => {
+    req.sessionId = hash(req.cookies.sid || '')
     const profile = demo
       ? { login: 'Alex Morgan', repos: [{ name: 'acme / storefront', id: 'demo' }] }
-      : (
-          await db.one('select profile from sessions where id=$1 and expires>now()', [
-            hash(req.cookies.sid || ''),
-          ])
-        )?.profile
+      : (await db.one('select profile from sessions where id=$1 and expires>now()', [req.sessionId]))
+          ?.profile
     if (!profile) fail(401, 'Sign in to continue')
     req.user = profile
     next()
@@ -186,6 +184,26 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
   app.use('/api/repos/:repo', async (req, res, next) => {
     req.repo = req.user.repos.find((r) => r.id === req.params.repo)
     if (!req.repo) fail(403, 'Repository administration permission required')
+    // Revalidate the session once the workspace is locked. A concurrent removal
+    // can invalidate an earlier permission check, even on the same installation.
+    req.workspace = (fn) =>
+      db.tx(async (t) => {
+        if (!demo) {
+          const mode = req.method === 'GET' ? 'share' : 'update'
+          const row = await t.one(
+            `select installation,team_reviews from repos where id=$1 and not disabled for ${mode}`,
+            [req.repo.id],
+          )
+          if (
+            !row ||
+            row.installation !== req.repo.installation ||
+            (req.repo.role === 'reviewer' && !row.team_reviews) ||
+            !(await t.one('select 1 from sessions where id=$1 and expires>now()', [req.sessionId]))
+          )
+            fail(403, 'Repository access changed. Sign in again.')
+        }
+        return fn(t)
+      })
     // Reviewers get a narrow inbox. Never fall through to administration routes.
     if (req.repo.role === 'reviewer') {
       const { id, installation } = req.repo
@@ -195,15 +213,17 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
       )
       if (!repo || !req.user.userId || req.user.practice) fail(403, 'Team review is unavailable.')
       if (req.path === '/' && req.method === 'GET') {
-        const pulls = await db.all(
-          'select num,sha,title,issue,status,detail from pulls where repo=$1 order by updated desc',
-          [id],
+        const pulls = await req.workspace((t) =>
+          t.all(
+            'select num,sha,title,issue,status,detail from pulls where repo=$1 order by updated desc',
+            [id],
+          ),
         )
         return res.json({ repo: { ...repo, verifier: engine(repo) }, pulls, reviewOnly: true })
       }
       const match = /^\/reviews\/(\d+)\/confirm$/.exec(req.path)
       if (match && req.method === 'POST') {
-        await db.tx((t) =>
+        await req.workspace((t) =>
           attest(t, id, match[1], req.body, req.user.login, {
             reviewer: true,
             installation,
@@ -216,7 +236,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     }
     if (req.path === '/connect' && req.method === 'POST' && !demo) {
       await db.tx(async (t) => {
-        const record = await register(t, req.repo)
+        const record = await register(t, req.repo, req.sessionId)
         if (req.user.practice) return enqueue(t, record.id)
         if (record.verifier) fail(409, 'Already connected. Refresh your repositories.')
         await setVerifier(t, record.id, req.body, req.user.login)
@@ -233,8 +253,11 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     next()
   })
   app.get('/api/repos/:repo', async (req, res) => {
-    const data = await snapshot(db, req.repo.id)
-    if (stripe && !req.user.practice) data.plan = await subscription(db, data.repo, req.user.userId)
+    const data = await req.workspace(async (t) => {
+      const view = await snapshot(t, req.repo.id)
+      if (stripe && !req.user.practice) view.plan = await subscription(t, view.repo, req.user.userId)
+      return view
+    })
     data.repo.verifier = req.user.practice ? 'lesson' : engine(data.repo)
     res.json(data)
   })
@@ -249,19 +272,19 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
   }
   app.post('/api/repos/:repo/budget', async (req, res) => {
     if (demo || req.user.practice) fail(409, 'Budgets require a live repository.')
-    await db.tx((t) => setBudget(t, req.repo.id, req.body, req.user.login))
+    await req.workspace((t) => setBudget(t, req.repo.id, req.body, req.user.login))
     res.json({ ok: true })
   })
   app.post('/api/repos/:repo/verifier', async (req, res) => {
     if (demo || req.user.practice) fail(409, 'Choose a policy on a live repository.')
-    await db.tx((t) => setVerifier(t, req.repo.id, req.body, req.user.login))
+    await req.workspace((t) => setVerifier(t, req.repo.id, req.body, req.user.login))
     res.json({ ok: true })
   })
   app.post('/api/repos/:repo/team', async (req, res) => {
     if (demo || req.user.practice) fail(409, 'Team review requires a live repository.')
     const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(req.body)
     const { id } = req.repo
-    await db.tx(async (t) => {
+    await req.workspace(async (t) => {
       const repo = await lock(t, id)
       if (repo.team_reviews === enabled) return
       await t.all('update repos set team_reviews=$2 where id=$1', [id, enabled])
@@ -278,7 +301,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
   })
   app.post('/api/repos/:repo/reviews/:num/confirm', async (req, res) => {
     if (demo || req.user.practice) fail(409, 'Manual confirmation requires a live repository.')
-    await db.tx((t) =>
+    await req.workspace((t) =>
       attest(t, req.repo.id, req.params.num, req.body, req.user.login, { userId: req.user.userId }),
     )
     res.json({ ok: true })
@@ -289,7 +312,9 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
   })
   app.get('/api/repos/:repo/protection', async (req, res) => {
     if (demo) fail(409, 'Connect GitHub first')
-    const r = await db.one('select * from repos where id=$1 and not disabled', [req.repo.id])
+    const r = await req.workspace((t) =>
+      t.one('select * from repos where id=$1 and not disabled', [req.repo.id]),
+    )
     const call = await appClient(r)
     try {
       const rules = await call('/rules/branches/' + encodeURIComponent(r.branch) + '?per_page=100')
@@ -299,15 +324,15 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     }
   })
   app.post('/api/repos/:repo/agents', async (req, res) =>
-    res.json(await db.tx((t) => addAgent(t, req.repo.id, req.body))),
+    res.json(await req.workspace((t) => addAgent(t, req.repo.id, req.body))),
   )
   app.post('/api/repos/:repo/agents/:id/revoke', async (req, res) => {
-    await db.tx((t) => revoke(t, req.repo.id, req.params.id))
+    await req.workspace((t) => revoke(t, req.repo.id, req.params.id))
     res.json({ ok: true })
   })
   app.post('/api/repos/:repo/settings', async (req, res) => {
     const input = z.object({ ttl: duration, paused: z.boolean() }).parse(req.body)
-    await db.tx(async (t) => {
+    await req.workspace(async (t) => {
       await t.all('update repos set ttl=$1,paused=$2 where id=$3', [
         input.ttl,
         input.paused,
@@ -320,22 +345,22 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
   })
   app.post('/api/repos/:repo/sync', async (req, res) => {
     if (demo) fail(409, 'GitHub checks are disabled in demo mode')
-    await db.tx(async (t) => {
+    await req.workspace(async (t) => {
       await lock(t, req.repo.id)
       await enqueue(t, req.repo.id, 'sync', { force: true })
     })
     res.json({ ok: true })
   })
   app.post('/api/repos/:repo/decisions', async (req, res) => {
-    await db.tx((t) => decide(t, req.repo.id, req.body, req.user.login))
+    await req.workspace((t) => decide(t, req.repo.id, req.body, req.user.login))
     res.json({ ok: true })
   })
   app.post('/api/repos/:repo/resume/:num', async (req, res) => {
-    await db.tx((t) => resume(t, req.repo.id, req.params.num, req.user.login))
+    await req.workspace((t) => resume(t, req.repo.id, req.params.num, req.user.login))
     res.json({ ok: true })
   })
   app.post('/api/repos/:repo/rules/:id/remove', async (req, res) => {
-    await db.tx((t) => removeRule(t, req.repo.id, req.params.id, req.user.login))
+    await req.workspace((t) => removeRule(t, req.repo.id, req.params.id, req.user.login))
     res.json({ ok: true })
   })
   app.use('/v1', async (req, res, next) => {
@@ -352,6 +377,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
       )
     req.owner = a.id
     req.repo = { id: a.repo }
+    req.workspace = db.tx
     next()
   })
   app.get('/v1/leases', async (req, res) =>
@@ -365,15 +391,17 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
   app.get('/v1/status', async (req, res) => res.json(await instructions(db, req.owner)))
   for (const path of ['/api/repos/:repo/leases', '/v1/leases']) {
     app.post([path, path + '/:id/renew'], async (req, res) => {
-      const result = await db.tx((t) => reserve(t, req.repo.id, req.body, req.owner, req.params.id))
+      const result = await req.workspace((t) =>
+        reserve(t, req.repo.id, req.body, req.owner, req.params.id),
+      )
       res.status(result.error ? 409 : result.waiting ? 202 : 200).json(result)
     })
     app.post(path + '/:id/cancel', async (req, res) => {
-      await db.tx((t) => cancelWait(t, req.repo.id, req.params.id, req.owner))
+      await req.workspace((t) => cancelWait(t, req.repo.id, req.params.id, req.owner))
       res.json({ ok: true })
     })
     app.post(path + '/:id/release', async (req, res) => {
-      await db.tx((t) => release(t, req.repo.id, req.params.id, req.owner))
+      await req.workspace((t) => release(t, req.repo.id, req.params.id, req.owner))
       res.json({ ok: true })
     })
   }

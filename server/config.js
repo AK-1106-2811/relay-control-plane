@@ -27,8 +27,18 @@ export function validateDatabase(value) {
   }
 }
 
-export function validateSettings(env) {
+export function validateRuntime(env) {
+  integer(env, 'WORKERS', 1, 10)
+  integer(env, 'DB_POOL', 1, 1000)
+  integer(env, 'MAX_CONTEXT_BYTES', 1, 2147483647)
+  integer(env, 'DAILY_MODEL_CALLS', 1, 2147483647)
+  if (env.METRICS_TOKEN && !/^[A-Za-z0-9_-]{32,256}$/.test(env.METRICS_TOKEN))
+    throw Error('Use a 32–256 character base64url METRICS_TOKEN')
   integer(env, 'PORT', 1, 65535)
+}
+
+export function validateSettings(env) {
+  validateRuntime(env)
   const demo = (env.MODE || 'demo') === 'demo'
   if (demo) {
     if (env.NODE_ENV === 'production') throw Error('Set MODE=live for production')
@@ -48,15 +58,9 @@ export function validateSettings(env) {
     if (!env[key]?.trim()) throw Error('Missing ' + key)
   integer(env, 'GH_APP_ID', 1, Number.MAX_SAFE_INTEGER)
   integer(env, 'PROXY_HOPS', 0, 32)
-  integer(env, 'WORKERS', 1, 10)
-  integer(env, 'DB_POOL', 1, 1000)
-  integer(env, 'MAX_CONTEXT_BYTES', 1, 2147483647)
-  integer(env, 'DAILY_MODEL_CALLS', 1, 2147483647)
   if (env.NODE_TLS_REJECT_UNAUTHORIZED === '0') throw Error('TLS verification must be enabled')
   validateDatabase(env.DATABASE_URL)
   if (env.PRACTICE_BRANCH) throw Error('Use the separate pilot server for PRACTICE_BRANCH')
-  if (env.METRICS_TOKEN && !/^[A-Za-z0-9_-]{32,256}$/.test(env.METRICS_TOKEN))
-    throw Error('Use a 32–256 character base64url METRICS_TOKEN')
   if (
     !env.ORIGIN.startsWith('https://') ||
     URL.parse(env.ORIGIN)?.origin !== env.ORIGIN ||

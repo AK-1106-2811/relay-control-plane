@@ -251,6 +251,12 @@ test('full worker checks both PRs, reopens opportunities on close, verifies queu
 })
 test('uninstall disables credentials and removes jobs', async () => {
   await db.tx((t) => ingest(t, 'installation', 'gone', { action: 'deleted', installation: { id: 9 } }))
-  assert.ok((await db.one('select revoked from agents where id=$1', [alice.id])).revoked)
+  assert.equal(await db.one('select id from agents where id=$1', [alice.id]), undefined)
+  const archived = await db.one(
+    "select item from workspace_history where kind='agents' and item->>'id'=$1",
+    [alice.id],
+  )
+  assert.equal(archived.item.revoked, true)
+  assert.equal('secret' in archived.item, false)
   assert.equal((await db.all('select * from jobs')).length, 0)
 })

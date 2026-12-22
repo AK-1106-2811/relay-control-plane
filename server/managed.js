@@ -8,8 +8,8 @@ import { connect, token, enqueue } from './db.js'
 import { application } from './app.js'
 import { appClient, ingest } from './github.js'
 import { runOne, maintain, workers } from './worker.js'
-import { drain } from './operations.js'
-import { validateDatabase } from './config.js'
+import { drain, onShutdown } from './operations.js'
+import { validateDatabase, validateRuntime } from './config.js'
 import { lessonReview } from './lesson.js'
 import { queueTimer } from './leases.js'
 import { pathToFileURL } from 'node:url'
@@ -110,6 +110,7 @@ function startJobs(db, repo, branch) {
   }
 }
 export function validateStaging(env) {
+  validateRuntime(env)
   if (
     env.MODE !== 'staging' ||
     env.PRACTICE_BRANCH ||
@@ -271,7 +272,9 @@ export async function serve({ staging = false } = {}) {
     console.log(staging ? 'Relay staging ready' : 'Relay pilot ready'),
   )
   const shutdown = drain(service, [() => stop?.()], db)
-  process.once('SIGTERM', shutdown)
+  onShutdown(shutdown, () => {
+    if (inner) inner.locals.draining = true
+  })
   return { service, shutdown }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await serve()

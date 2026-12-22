@@ -62,8 +62,8 @@ function exhausted(message, reset) {
 }
 // Account for attempts before network I/O. A rejected reservation consumes neither
 // quota, even with multiple workers. Cached reports never reach this function.
-export async function reserveCall(db, id, providerId) {
-  return db.tx(async (tx) => {
+export async function reserveCall(db, id, providerId, write = db.tx) {
+  return write(async (tx) => {
     const repo = await lock(tx, id)
     if (
       providerId !== undefined &&

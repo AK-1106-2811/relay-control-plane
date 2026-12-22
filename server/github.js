@@ -1,4 +1,4 @@
-import { createPrivateKey, createHmac, timingSafeEqual } from 'node:crypto'
+import { createPrivateKey, createHmac, timingSafeEqual, randomUUID } from 'node:crypto'
 import { SignJWT } from 'jose'
 import { enqueue, fail, log } from './db.js'
 import { handoff } from './leases.js'
@@ -142,14 +142,82 @@ export async function signIn(code) {
   }
   return { login, userId: String(userId), repos }
 }
-export async function register(db, r) {
-  const repo = await db.one(
-    `insert into repos(id,name,branch,installation) values($1,$2,$3,$4)
- on conflict(id) do update set name=excluded.name,branch=excluded.branch,installation=excluded.installation,disabled=false
- returning *`,
-    [r.id, r.name, r.branch, r.installation],
+async function invalidateSessions(db, installation, id = null) {
+  await db.all("delete from sessions where profile->'repos' @> $1::jsonb", [
+    JSON.stringify([id ? { installation, id } : { installation }]),
+  ])
+}
+
+async function disconnect(db, repo) {
+  appClient.invalidate(repo)
+  const args = [repo.id]
+  await db.all(
+    `update repos set disabled=true,disconnected_at=coalesce(disconnected_at,now()),
+    verifier=null,provider_id=null,team_reviews=false,mixed=false,version=version+1 where id=$1`,
+    args,
   )
-  return repo
+  await db.all('update agents set revoked=true,secret=null where repo=$1', args)
+  await db.all('update leases set released=now() where repo=$1 and released is null', args)
+  // Archive once, before maintenance can expire the disconnected team's history.
+  // Never copy job payloads, cache data or agent credentials into the archive.
+  const archive = randomUUID()
+  for (const table of [
+    'leases',
+    'agents',
+    'pulls',
+    'events',
+    'rules',
+    'holds',
+    'strikes',
+    'attestations',
+  ]) {
+    await db.all(
+      `insert into workspace_history(archive_id,repo,installation,disconnected_at,kind,item)
+      select $3,r.id,r.installation,r.disconnected_at,$2,to_jsonb(h)-'secret' from repos r
+      join ${table} h on h.repo=r.id where r.id=$1 and r.disabled`,
+      [repo.id, table, archive],
+    )
+  }
+  for (const table of [
+    'jobs',
+    'waitlist',
+    'reviews',
+    'pulls',
+    'events',
+    'rules',
+    'holds',
+    'strikes',
+    'attestations',
+    'leases',
+    'agents',
+  ])
+    await db.all(`delete from ${table} where repo=$1`, args)
+}
+
+export async function register(db, r, session) {
+  if (db.tx) return db.tx((t) => register(t, r, session))
+  const args = [r.id, r.name, r.branch, r.installation]
+  await db.all(
+    'insert into repos(id,name,branch,installation) values($1,$2,$3,$4) on conflict(id) do nothing',
+    args,
+  )
+  const current = await db.one('select * from repos where id=$1 for update', [r.id])
+  if (session && !(await db.one('select 1 from sessions where id=$1 and expires>now()', [session])))
+    fail(401, 'Your GitHub access changed. Sign in again.')
+  if (current.disabled || current.installation !== r.installation) {
+    // A new installation can arrive before GitHub delivers the old uninstall.
+    if (current.installation !== r.installation) await invalidateSessions(db, current.installation, r.id)
+    if (!current.disconnected_at) await disconnect(db, current)
+    await db.all(
+      `update repos set ttl=60,paused=false,model_limit=null,created=now(),synced=null,
+      disconnected_at=null where id=$1`,
+      [r.id],
+    )
+  }
+  return db.one(
+    `update repos set name=$2,branch=$3,installation=$4,disabled=false where id=$1 returning *`,
+    args,
+  )
 }
 export async function ingest(db, event, delivery, p) {
   if (!delivery || delivery.length > 100) fail(400, 'Missing delivery ID')
@@ -164,21 +232,14 @@ export async function ingest(db, event, delivery, p) {
   if (event === 'installation' || event === 'installation_repositories') {
     const removed = p.repositories_removed?.map((r) => String(r.id)) || []
     if (['deleted', 'suspend'].includes(p.action) || removed.length) {
+      const all = ['deleted', 'suspend'].includes(p.action)
       const repos = await db.all(
-        'update repos set disabled=true,verifier=null,provider_id=null,team_reviews=false,mixed=false,version=version+1 where installation=$1 and ($2 or id=any($3::text[])) returning id',
-        [installation, !removed.length, removed],
+        'select id,installation from repos where installation=$1 and ($2 or id=any($3::text[])) and not disabled order by id for update',
+        [installation, all, removed],
       )
-      for (const repo of repos) {
-        appClient.invalidate({ id: repo.id, installation })
-        await db.all('delete from jobs where repo=$1', [repo.id])
-        await db.all('delete from waitlist where repo=$1', [repo.id])
-        await db.all('delete from attestations where repo=$1', [repo.id])
-        await db.all('update agents set revoked=true,secret=null where repo=$1', [repo.id])
-        await db.all('update leases set released=now() where repo=$1 and released is null', [repo.id])
-        await db.all("delete from sessions where profile->'repos' @> $1::jsonb", [
-          JSON.stringify([{ id: repo.id }]),
-        ])
-      }
+      for (const repo of repos) await disconnect(db, repo)
+      if (all) await invalidateSessions(db, installation)
+      else for (const id of removed) await invalidateSessions(db, installation, id)
     }
     return 'installation'
   }

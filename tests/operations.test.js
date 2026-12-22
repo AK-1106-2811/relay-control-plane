@@ -44,6 +44,8 @@ test('live settings require verified remote TLS, valid credentials and safe nume
 test('the staging registration is private and refuses classroom, AI and paid settings', () => {
   const env = { MODE: 'staging', DATABASE_URL: 'postgresql://db.test/relay?sslmode=verify-full' }
   validateStaging(env)
+  for (const invalid of [{ WORKERS: '0' }, { DB_POOL: '0' }, { METRICS_TOKEN: 'weak' }])
+    assert.throws(() => validateStaging({ ...env, ...invalid }))
   for (const key of [
     'PRACTICE_BRANCH',
     'STRIPE_SECRET_KEY',
@@ -71,6 +73,7 @@ test('readiness fails closed, liveness stays up and monitoring exposes aggregate
   const db = await connect()
   t.after(() => db.close())
   await db.all("insert into repos(id,name) values ('123','private/repository')")
+  await db.all("update repos set created=now()-interval '1 hour' where id='123'")
   await db.all(
     "insert into jobs(repo,target,attempts,error,due) values ('123','sync',2,'sensitive detail',now()-interval '100 seconds')",
   )
@@ -102,6 +105,8 @@ test('readiness fails closed, liveness stays up and monitoring exposes aggregate
   assert.ok(r.headers.get('x-request-id'))
   const metrics = await r.text()
   assert.match(metrics, /relay_retrying_jobs 1\n/)
+  assert.match(metrics, /relay_stale_repositories 1\n/)
+  assert.match(metrics, /relay_waiting_agents 0\n/)
   assert.doesNotMatch(metrics, /sensitive|repository|private|aaaaa/)
   offline = true
   const failed = await get('/healthz')

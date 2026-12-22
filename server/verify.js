@@ -91,7 +91,7 @@ export const describe = (x) => ({
 })
 export const fingerprint = (input) =>
   hash(JSON.stringify([instructions, env.MODEL_NAME, env.MODEL_URL, input]))
-export async function audit(db, repo, input, model = ask, revision = '') {
+export async function audit(db, repo, input, model = ask, revision = '', write = db.tx) {
   if (Buffer.byteLength(JSON.stringify(input)) > Number(env.MAX_CONTEXT_BYTES || 160000))
     return {
       status: 'Blocked',
@@ -103,12 +103,14 @@ export async function audit(db, repo, input, model = ask, revision = '') {
     [repo, digest],
   )
   if (cached) return cached.result
-  await reserveCall(db, repo, model === ask ? (provider()?.id ?? null) : undefined)
+  await reserveCall(db, repo, model === ask ? (provider()?.id ?? null) : undefined, write)
   const result = evaluate(await model(input), input.peers)
-  await db.all(
-    `insert into reviews(repo,digest,result) values($1,$2,$3)
+  await write((t) =>
+    t.all(
+      `insert into reviews(repo,digest,result) values($1,$2,$3)
     on conflict(repo,digest) do update set result=excluded.result, at=now() where reviews.at<=now()-interval '30 days'`,
-    [repo, digest, JSON.stringify(result)],
+      [repo, digest, JSON.stringify(result)],
+    ),
   )
   return result
 }

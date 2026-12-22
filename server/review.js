@@ -141,7 +141,7 @@ function batches(peers, budget) {
   return result
 }
 
-export async function review(db, repo, scope, model, heartbeat) {
+export async function review(db, repo, scope, model, heartbeat, write = db.tx) {
   if (scope.reason) return { status: 'Needs review', reason: scope.reason }
   const { key, input, peers, budget } = scope
   // Keep just one window of directed decisions per target revision. No private
@@ -165,10 +165,14 @@ export async function review(db, repo, scope, model, heartbeat) {
     failure
   for (const group of groups) {
     await heartbeat()
-    const result = await audit(db, repo, { ...input, peers: group.map((p) => p.description) }, model, [
-      key,
-      group.map((p) => p.version),
-    ])
+    const result = await audit(
+      db,
+      repo,
+      { ...input, peers: group.map((p) => p.description) },
+      model,
+      [key, group.map((p) => p.version)],
+      write,
+    )
     if (!result.spec) return result
     if (result.spec !== 'pass') failure = result
     reason = result.reason
@@ -178,11 +182,13 @@ export async function review(db, repo, scope, model, heartbeat) {
   if (groups.length && !failure) {
     // Preserve the original time horizon when carrying any older evidence forward.
     const data = { reason, pairs: entries, solo: !peers.length }
-    await db.all(
-      `insert into reviews(repo,digest,result) values($1,$2,$3)
+    await write((t) =>
+      t.all(
+        `insert into reviews(repo,digest,result) values($1,$2,$3)
       on conflict(repo,digest) do update set result=excluded.result,
       at=case when reviews.at<=now()-interval '30 days' then now() else reviews.at end`,
-      [repo, key, JSON.stringify(data)],
+        [repo, key, JSON.stringify(data)],
+      ),
     )
   }
   const conflicts = peers.map((p) => entries[p.version].conflict).filter(Boolean)

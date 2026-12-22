@@ -66,6 +66,16 @@ async function guard(db, j, repo) {
   )
   if (!row) throw Object.assign(new Error('Newer work arrived'), { stale: true })
 }
+// External calls can outlive a job, its installation or its review policy.
+// Recheck under the same locks as the write, in webhook order (repo, then job).
+// Never keep either lock while waiting for GitHub or the model.
+function commitWork(db, j, repo, write) {
+  return db.tx(async (t) => {
+    await t.one('select id from repos where id=$1 for update', [repo.id])
+    await guard(t, j, repo)
+    return write(t)
+  })
+}
 export async function settle(db, j, error) {
   await db.tx(async (t) => {
     const row = await t.one('select * from jobs where repo=$1 and target=$2 and owner=$3 for update', [
@@ -264,7 +274,14 @@ async function verifyChange(db, j, repo, x, assessment, model) {
           'AI review requires an active subscription for this repository. An administrator can activate AI or switch to free local review in Settings.',
       }
   }
-  const result = await review(db, repo.id, scope.remote || scope, model, () => guard(db, j, repo))
+  const result = await review(
+    db,
+    repo.id,
+    scope.remote || scope,
+    model,
+    () => guard(db, j, repo),
+    (write) => commitWork(db, j, repo, write),
+  )
   if (scope.remote && scope.peers.some((p) => !p.authorized)) {
     return {
       ...result,
@@ -289,11 +306,6 @@ export async function sync(db, j, repo, call, model) {
     )
       continue
     await guard(db, j, repo)
-    await db.all('delete from attestations where repo=$1 and num=$2 and digest<>$3', [
-      repo.id,
-      x.pr.number,
-      digest,
-    ])
     const check =
       x.old?.status === 'Verifying' && x.old.sha === x.pr.head.sha && x.old.detail.check
         ? { id: x.old.detail.check }
@@ -313,7 +325,14 @@ export async function sync(db, j, repo, call, model) {
       reason: 'Comparing this revision with the issue and open pull requests.',
     }
     changed.push({ x, block, detail, mode })
-    await persist(db, repo, x, 'Verifying', detail)
+    await commitWork(db, j, repo, async (t) => {
+      await t.all('delete from attestations where repo=$1 and num=$2 and digest<>$3', [
+        repo.id,
+        x.pr.number,
+        digest,
+      ])
+      await persist(t, repo, x, 'Verifying', detail)
+    })
   }
   let error
   for (const item of changed) {
@@ -372,16 +391,11 @@ export async function sync(db, j, repo, call, model) {
     }
   }
   await assertHeads(call, all)
-  await guard(db, j, repo)
-  await db.all('delete from pulls where repo=$1 and not (num=any($2::int[]))', [
-    repo.id,
-    all.map((x) => x.pr.number),
-  ])
-  for (const table of ['holds', 'strikes', 'attestations'])
-    await db.all(`delete from ${table} where repo=$1 and not (num=any($2::int[]))`, [
-      repo.id,
-      all.map((x) => x.pr.number),
-    ])
+  await commitWork(db, j, repo, async (t) => {
+    const numbers = all.map((x) => x.pr.number)
+    for (const table of ['pulls', 'holds', 'strikes', 'attestations'])
+      await t.all(`delete from ${table} where repo=$1 and not (num=any($2::int[]))`, [repo.id, numbers])
+  })
   for (const { x, detail } of changed) {
     if (detail.status === 'Verified') await assertIssue(call, x)
     await guard(db, j, repo)
@@ -390,13 +404,13 @@ export async function sync(db, j, repo, call, model) {
       (await publish(x, () => finish(call, detail.check, detail.status, detail))) === null
     )
       Object.assign(detail, unpublished)
-    await db.tx(async (t) => {
+    await commitWork(db, j, repo, async (t) => {
       await persist(t, repo, x, detail.status, detail)
       if (!x.hold) await recordReview(t, repo.id, x.pr, x.lease, detail.status)
     })
   }
   if (error) throw error
-  await db.all('update repos set synced=now() where id=$1', [repo.id])
+  await commitWork(db, j, repo, (t) => t.all('update repos set synced=now() where id=$1', [repo.id]))
 }
 function patchKey(files) {
   return hash(
@@ -409,6 +423,7 @@ function patchKey(files) {
 }
 export async function group(db, j, repo, call, model) {
   const g = j.payload
+  await guard(db, j, repo)
   const check = await start(call, g.head_sha)
   const all = await load(db, repo, call, j)
   const comparison = await call('/compare/' + g.base_sha + '...' + g.head_sha)
@@ -441,7 +456,9 @@ export async function group(db, j, repo, call, model) {
   if (verdict.status === 'Verified') await assertIssue(call, candidates[0])
   await guard(db, j, repo)
   await finish(call, check.id, verdict.status, verdict)
-  await log(db, repo.id, 'queue', 'Merge group ' + j.target.slice(0, 8) + ' · ' + verdict.status)
+  await commitWork(db, j, repo, (t) =>
+    log(t, repo.id, 'queue', 'Merge group ' + j.target.slice(0, 8) + ' · ' + verdict.status),
+  )
 }
 export async function runOne(db, client = appClient, model) {
   const job = await claim(db)
