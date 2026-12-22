@@ -14,6 +14,12 @@ Use a test account on a trusted host. Check the GitHub App callback against the 
 2. With a disposable user, revoke personal authorization in GitHub. Check delivery of `github_app_authorization` with action `revoked`. Confirm the user loses access on the next request and the installation remains connected. A failed delivery delays this protection. Check webhook failures and redeliver the event. Sessions expire after 15 minutes.
 3. If the browser reports a dangerous site, stop sign-in and return to safety. Preserve the origin, path and time without query parameters. Check the deployed commit, service owner and redirect configuration. Review [Google Search Console security findings](https://support.google.com/webmasters/answer/9044101) for the verified property. Address any reported issues and follow Google's review process. Resume only after the warning clears. Passing application tests alone cannot establish browser safety.
 
+## Upgrading team reviews
+
+Back up the database and deploy the same revision to all workers before enabling independent review. Run **Recheck all** for each connected project. Earlier versions recorded a reviewer's login without a GitHub account ID. Relay requests another review for those ordinary branches and forks, even if their commits have not changed. Confirm a different reviewer can submit a new decision. Existing reserved work keeps its previous review policy unless an administrator opts in.
+
+Before rolling back to a version without independent review or change requests, pause merges in GitHub. Older workers do not enforce these policies. Verify the intended reviewer requirements in GitHub and check every pending request before resuming merges.
+
 ## Production signals
 
 Run `server/index.js` in live mode with the settings in the README. Remote [PostgreSQL connections](https://node-postgres.com/features/ssl) require `sslmode=verify-full`. Keep the previous release and its compatible settings available before rollout. Start with a single canary instance.

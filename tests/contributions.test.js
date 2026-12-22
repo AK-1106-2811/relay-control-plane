@@ -127,6 +127,21 @@ test('mixed repositories isolate forks, retain agent controls and require indepe
   assert.equal(reviewed[2].detail.decision.actor, 'user9')
   await run(true)
   assert.equal(checks.at(-1).conclusion, 'success')
+  // Pre-upgrade reports only carried a display name. A missing identity must
+  // neither keep a green check nor prevent a new reviewer from confirming it.
+  await db.all("update pulls set detail=detail-'independent' where repo=$1 and num=3", [id])
+  await db.all('update attestations set actor_id=null where repo=$1 and num=3', [id])
+  await run(true)
+  assert.equal(checks.at(-1).conclusion, 'failure')
+  const migrated = (await run())[2]
+  assert.equal(migrated.status, 'Needs review')
+  await assert.rejects(sign(migrated, '3'), { status: 403 })
+  await sign(migrated, '10')
+  assert.equal((await run())[2].detail.decision.actor, 'user10')
+  assert.equal(
+    (await db.one('select actor_id from attestations where repo=$1 and num=3', [id])).actor_id,
+    '10',
+  )
   prs[2].body = 'Updated description'
   await run(true)
   assert.equal(checks.at(-1).conclusion, 'failure')

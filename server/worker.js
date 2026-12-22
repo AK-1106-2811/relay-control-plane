@@ -308,6 +308,8 @@ export async function sync(db, j, repo, call, model) {
     const { block, scope, digest, mode } = assessment(x, all, repo, model)
     if (
       x.old?.detail.digest === digest &&
+      // Older contribution checks did not record the confirming GitHub ID.
+      (!x.contribution || x.old.detail.independent !== undefined) &&
       !x.old.detail.confirming &&
       !x.old.detail.requesting &&
       !['Verifying', 'Error'].includes(x.old.status) &&
@@ -343,11 +345,17 @@ export async function sync(db, j, repo, call, model) {
         x.pr.number,
         x.pr.head.sha,
       ])
-      await t.all('delete from attestations where repo=$1 and num=$2 and digest<>$3', [
-        repo.id,
-        x.pr.number,
-        digest,
-      ])
+      await t.all(
+        `delete from attestations where repo=$1 and num=$2 and
+         (digest<>$3 or ($4::boolean and (actor_id is null or actor_id=$5)))`,
+        [
+          repo.id,
+          x.pr.number,
+          digest,
+          Boolean(x.contribution || repo.independent_review),
+          detail.author,
+        ],
+      )
       await persist(t, repo, x, 'Verifying', detail)
     })
   }
