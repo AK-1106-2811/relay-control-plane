@@ -642,7 +642,7 @@ function Shell() {
             <>
               {!user.demo &&
                 !user.practice &&
-                agents.filter((a) => !a.revoked && a.last_contact).length < 2 && <SetupProgress />}
+                agents.filter((a) => canWork(a) && a.last_contact).length < 2 && <SetupProgress />}
               <Metrics />
               <MapPanel />
               <Pulls summary />
@@ -762,7 +762,7 @@ function Metrics() {
 function MapPanel({ expanded = false }) {
   const { pulls, leases, agents, repo, pr, popup, open, go, user } = useApp()
   const lanes = agents
-    .filter((a) => !a.revoked)
+    .filter(canWork)
     .map((a) => ({
       a,
       p: pulls.find((p) => p.agent === a.name),
@@ -1011,7 +1011,7 @@ function Leases({ subset }) {
 }
 function SetupProgress() {
   const { agents, go, popup, repo } = useApp()
-  const active = agents.filter((a) => !a.revoked)
+  const active = agents.filter(canWork)
   const checked = active.filter((a) => a.last_contact)
   const missing = active.find((a) => !a.last_contact)
   return (
@@ -1032,6 +1032,34 @@ function SetupProgress() {
     </section>
   )
 }
+const canWork = (a) => !a.revoked && !a.expired
+function keyStatus(agent) {
+  if (!agent.key_expires) return 'No automatic expiry'
+  return (agent.expired ? 'Key expired ' : 'Key expires ') + new Date(agent.key_expires).toLocaleString()
+}
+function KeyLifetime({ replacement = false }) {
+  return (
+    <>
+      <label>
+        Key lifetime
+        <select required name="lifetimeHours" defaultValue={replacement ? '' : 'never'}>
+          {replacement && (
+            <option disabled value="">
+              Choose a lifetime
+            </option>
+          )}
+          <option value="1">1 hour</option>
+          <option value="24">1 day</option>
+          <option value="168">7 days</option>
+          <option value="720">30 days</option>
+          <option value="never">No automatic expiry</option>
+        </select>
+      </label>
+      <small>Reservations and waiting requests end by the time the key expires.</small>
+    </>
+  )
+}
+const hours = (value) => (value === 'never' ? null : Number(value))
 function AgentSetup({ id }) {
   const { agents } = useApp()
   const current = agents.find((a) => a.id === id)
@@ -1080,15 +1108,18 @@ function Agents() {
               <ChevronRight />
             </div>
             <p>
-              {user.demo
-                ? count
-                  ? 'Active'
-                  : 'Idle'
-                : a.last_contact
-                  ? 'Last contact ' + ago(a.last_contact)
-                  : 'Waiting for first contact'}{' '}
+              {a.expired
+                ? 'Disconnected'
+                : user.demo
+                  ? count
+                    ? 'Active'
+                    : 'Idle'
+                  : a.last_contact
+                    ? 'Last contact ' + ago(a.last_contact)
+                    : 'Waiting for first contact'}{' '}
               · {count} leases · {pulls.filter((p) => p.agent === a.name).length} open PRs
             </p>
+            <p>{keyStatus(a)}</p>
           </button>
         )
       })}
@@ -1652,11 +1683,21 @@ function Content({ type, item }) {
         </>
       )
     }
-    case 'Agent details':
+    case 'Agent details': {
+      const current = agents.find((a) => a.id === item.id && !a.revoked)
+      if (!current) return <p>This agent is no longer available.</p>
       return (
         <>
           <Agent name={item.name} size={26} />
-          {user.demo ? <p>Last lease activity {ago(item.seen)}</p> : <AgentSetup id={item.id} />}
+          <p>{keyStatus(current)}</p>
+          {!ask && <Button onClick={() => popup('Replace key', current)}>Replace key</Button>}
+          {current.expired ? (
+            <p>Replace the key to reconnect this agent.</p>
+          ) : user.demo ? (
+            <p>Last lease activity {ago(current.seen)}</p>
+          ) : (
+            <AgentSetup id={item.id} />
+          )}
           <Leases subset={leases.filter((l) => l.agent === item.id)} />
           {warning}
           {ask ? (
@@ -1674,15 +1715,58 @@ function Content({ type, item }) {
           )}
         </>
       )
+    }
+    case 'Replace key':
+      return (
+        <form
+          className="stack"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            const lifetimeHours = hours(new FormData(e.currentTarget).get('lifetimeHours'))
+            try {
+              popup(
+                'Agent key',
+                await mutate('/agents/' + item.id + '/rotate', {
+                  version: item.key_version,
+                  lifetimeHours,
+                }),
+              )
+            } catch (e) {
+              error(e.message)
+            }
+          }}
+        >
+          <p>
+            The old key for <strong>{item.name}</strong> will stop working immediately. Update
+            RELAY_TOKEN on the agent’s computer and restart the adapter.
+          </p>
+          <p>
+            Active reservations keep their branches. A shorter key lifetime can shorten reservations.
+            Expired reservations stay expired.
+          </p>
+          <KeyLifetime replacement />
+          {warning}
+          <Button primary disabled={busy}>
+            Confirm replacement
+          </Button>
+        </form>
+      )
     case 'Compare fixes':
       return <Comparison pair={item} />
     case 'New lease':
     case 'Add agent':
       return <Create agentMode={type === 'Add agent'} />
     case 'Agent key':
+      if (
+        agents.some(
+          (a) => a.id === item.id && (a.expired || a.revoked || a.key_version > item.key_version),
+        )
+      )
+        return <p>This key is no longer active. Check the agent’s details.</p>
       return (
         <>
           <p>Save the key for {item.name} now. It will only appear once.</p>
+          <p>{keyStatus(item)}</p>
           <CopyBox value={item.key} />
           {user.demo ? (
             <p>
@@ -1702,14 +1786,18 @@ function Create({ agentMode }) {
   const { agents, mutate, popup, repo, busy, go, setToast } = useApp()
   const [err, error] = useState(''),
     [conflict, set] = useState()
-  const list = agents.filter((a) => !a.revoked)
+  const list = agents.filter(canWork)
   async function submit(e) {
     e.preventDefault()
     error('')
     set(null)
     const form = Object.fromEntries(new FormData(e.target))
     try {
-      if (agentMode) return popup('Agent key', await mutate('/agents', form))
+      if (agentMode)
+        return popup(
+          'Agent key',
+          await mutate('/agents', { ...form, lifetimeHours: hours(form.lifetimeHours) }),
+        )
       const { lease, waiting } = await mutate('/leases', {
         ...form,
         wait: form.wait === 'on',
@@ -1748,6 +1836,7 @@ function Create({ agentMode }) {
             Agent name
             <input required name="name" maxLength="42" placeholder="e.g. Claude Code 2" autoFocus />
           </label>
+          <KeyLifetime />
         </>
       ) : (
         <>

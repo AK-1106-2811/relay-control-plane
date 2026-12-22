@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { connect, hash, enqueue } from './database.js'
 import { application } from '../server/app.js'
-import { addAgent, reserve } from '../server/leases.js'
+import { addAgent, reserve, promoteDue } from '../server/leases.js'
 import { runOne } from '../server/worker.js'
 import { provider } from '../server/core.js'
 
@@ -39,7 +39,7 @@ async function setup(t, verifier = 'core') {
         body: JSON.stringify(body),
       })
       const response = await r.json()
-      assert.equal(r.status, status, JSON.stringify(response))
+      assert.equal(r.status, status, response.error)
       return response
     }
   }
@@ -100,8 +100,114 @@ async function setup(t, verifier = 'core') {
     assert.deepEqual(await db.all('select target,error from jobs'), [])
     return (await author()).pulls[0]
   }
-  return { db, author, admin, kim, pat, status, gold, pr, issue, checks, run, calls }
+  return { db, base, author, admin, kim, pat, status, gold, pr, issue, checks, run, calls }
 }
+
+test('two administrators replacing one key receive only one usable replacement', async (t) => {
+  const { base, gold, status } = await setup(t)
+  const results = await Promise.all(
+    ['sam', 'dev'].map((login) =>
+      fetch(base + '/api/repos/5/agents/' + gold.id + '/rotate', {
+        method: 'POST',
+        headers: {
+          cookie: 'sid=' + login,
+          origin: process.env.ORIGIN,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ version: 1, lifetimeHours: 24 }),
+      }),
+    ),
+  )
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409])
+  const next = await results.find((r) => r.ok).json()
+  assert.deepEqual(await status(next.key), [])
+  assert.equal(next.key_version, 2)
+  const stale = await results.find((r) => !r.ok).json()
+  assert.ok(!('key' in stale))
+})
+
+test('only admins replace keys, stale changes fail and the original branch survives', async (t) => {
+  const { db, base, author, admin, kim, gold, status } = await setup(t)
+  const agent = async (key, path, body, code = 200) => {
+    const res = await fetch(base + '/v1/' + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    assert.equal(res.status, code)
+    return res.json()
+  }
+  const path = '/agents/' + gold.id + '/rotate'
+  const body = { version: 1, lifetimeHours: 1 }
+  assert.equal(gold.key_expires, null)
+  const { lease } = await agent(gold.key, 'leases', { issue: 3, paths: ['test.js'], ttl: 300 })
+  await agent(gold.key, 'leases', { issue: 1, paths: ['cart.js'], ttl: 300, wait: true }, 202)
+  await kim(path, body, 403)
+  await author(path, { version: 1 }, 400)
+  await author(path, { ...body, lifetimeHours: 0 }, 400)
+  await db.all("insert into repos(id,name) values('6','other/shop')")
+  const other = await addAgent(db, '6', { name: 'Gold' })
+  await admin('/agents/' + other.id + '/rotate', body, 409)
+  assert.deepEqual(await status(other.key), [])
+  const next = await admin(path, body)
+  assert.equal(next.key_version, 2)
+  assert.equal(next.id, gold.id)
+  await author(path, body, 409)
+  await agent(gold.key, 'status', undefined, 401)
+  await agent(gold.key, 'leases', undefined, 401)
+  await agent(gold.key, 'leases/' + lease.id + '/release', {}, 401)
+  const view = await author()
+  assert.equal(view.agents.find((a) => a.id === gold.id).last_contact, null)
+  assert.equal(view.waiting[0].expires, next.key_expires)
+  assert.equal(view.leases.find((l) => l.id === lease.id).expires, next.key_expires)
+  for (const key of [gold.key, next.key]) {
+    assert.ok(!JSON.stringify(view).includes(key))
+    assert.ok(!JSON.stringify(view).includes(hash(key)))
+  }
+  const renewed = await agent(next.key, 'leases/' + lease.id + '/renew', { ttl: 600 })
+  assert.equal(renewed.lease.expires, next.key_expires)
+  assert.equal(renewed.lease.branch, lease.branch)
+  assert.ok((await author()).agents.find((a) => a.id === gold.id).last_contact)
+  await author('/leases/' + view.leases.find((l) => l.issue === 1).id + '/release', {})
+  assert.equal((await agent(next.key, 'leases')).find((l) => l.issue === 1).expires, next.key_expires)
+  await admin('/agents/' + gold.id + '/revoke', {})
+  await admin(path, { version: 2, lifetimeHours: null }, 409)
+  await agent(next.key, 'status', undefined, 401)
+})
+test('key deadlines apply before cleanup and a new key never revives expired work', async (t) => {
+  const { db, base, author, kim, status } = await setup(t)
+  await kim('/agents', { name: 'Helper' }, 403)
+  await author('/agents', { name: 'Helper', lifetimeHours: -1 }, 400)
+  const helper = await author('/agents', { name: 'Helper', lifetimeHours: 1 })
+  assert.ok(Math.abs(Date.parse(helper.key_expires) - Date.now() - 3600000) < 60000)
+  const task = { agent: helper.id, issue: 3, paths: ['extra.js'], ttl: 1440 }
+  const { lease } = await author('/leases', task)
+  assert.equal(lease.expires, helper.key_expires)
+  const { waiting } = await author('/leases', { ...task, issue: 1, wait: true }, 202)
+  assert.equal(waiting.expires, helper.key_expires)
+  assert.equal((await status(helper.key)).length, 2)
+  // Move all three matching deadlines into the past without sleeping.
+  await db.tx(async (tx) => {
+    await tx.all("update agents set key_expires=now()-interval '1 second' where id=$1", [helper.id])
+    await tx.all("update leases set expires=now()-interval '1 second' where agent=$1", [helper.id])
+    await tx.all("update waitlist set expires=now()-interval '1 second' where agent=$1", [helper.id])
+  })
+  const res = await fetch(base + '/v1/status', { headers: { authorization: 'Bearer ' + helper.key } })
+  assert.equal(res.status, 401)
+  await author('/leases', task, 403)
+  await author('/leases/' + lease.id + '/renew', {}, 403)
+  const view = await author()
+  assert.ok(view.agents.find((a) => a.id === helper.id).expired)
+  assert.equal(view.waiting.length, 0)
+  await promoteDue(db)
+  await promoteDue(db)
+  assert.equal((await db.one('select secret from agents where id=$1', [helper.id])).secret, null)
+  assert.equal((await author()).events.filter((e) => e.message === 'Key expired for Helper').length, 1)
+  const fresh = await author('/agents/' + helper.id + '/rotate', { version: 1, lifetimeHours: null })
+  assert.deepEqual(await status(fresh.key), [])
+  assert.equal(fresh.key_expires, null)
+  assert.ok((await author('/leases', task)).lease)
+})
 const confirm = '/reviews/2/confirm',
   request = '/reviews/2/request-changes',
   withdraw = '/reviews/2/withdraw'

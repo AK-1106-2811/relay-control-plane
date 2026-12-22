@@ -36,20 +36,70 @@ export function overlaps(a, b) {
 }
 export const covered = (paths, file) =>
   paths.some((p) => (p.endsWith('/') ? file.startsWith(p) : file === p))
-export async function addAgent(db, repo, input) {
-  const name = z
-    .string()
-    .trim()
-    .min(1)
-    .max(42)
-    .regex(/^[\p{L}\p{N} ._-]+$/u)
-    .parse(input.name)
+const lifetime = z.union([z.literal(1), z.literal(24), z.literal(168), z.literal(720), z.null()])
+const keyDeadline = "clock_timestamp()+$5::integer*interval '1 hour'"
+export async function addAgent(db, repo, input, actor = 'Relay') {
+  const { name, lifetimeHours } = z
+    .object({
+      name: z
+        .string()
+        .trim()
+        .min(1)
+        .max(42)
+        .regex(/^[\p{L}\p{N} ._-]+$/u),
+      lifetimeHours: lifetime.default(null),
+    })
+    .strict()
+    .parse(input)
   const key = 'rl_' + token()
   const agent = await db.one(
-    'insert into agents(id,repo,name,secret) values($1,$2,$3,$4) returning id,name',
-    [randomUUID(), repo, name, hash(key)],
+    `insert into agents(id,repo,name,secret,key_expires) values($1,$2,$3,$4,${keyDeadline})
+     returning id,name,key_expires,key_version`,
+    [randomUUID(), repo, name, hash(key), lifetimeHours],
   )
-  await log(db, repo, 'agent', name + ' joined the repository')
+  await log(
+    db,
+    repo,
+    'agent',
+    name + ' joined the repository. ' + actor + ' issued a key ' + describeLifetime(lifetimeHours),
+  )
+  return { ...agent, key }
+}
+const describeLifetime = (hours) =>
+  hours ? 'for ' + hours + (hours === 1 ? ' hour' : ' hours') : 'without an expiry date'
+export async function rotateKey(db, repo, id, input, actor) {
+  const { version, lifetimeHours } = z
+    .object({ version: z.number().int().positive().max(2147483647), lifetimeHours: lifetime })
+    .strict()
+    .parse(input)
+  await lock(db, repo)
+  const key = 'rl_' + token()
+  const agent = await db.one(
+    `update agents set secret=$3, key_version=key_version+1, last_contact=null, key_expires=${keyDeadline}
+      where repo=$1 and id=$2 and key_version=$4 and not revoked
+      returning id,name,key_expires,key_version`,
+    [repo, z.uuid().parse(id), hash(key), version, lifetimeHours],
+  )
+  if (!agent) fail(409, 'Agent access changed. Reopen the agent to check its current key.')
+  // Shorten live reservations and tickets if needed. A replacement never extends either.
+  if (agent.key_expires) {
+    await db.all(
+      `update leases l set expires=a.key_expires from agents a where a.repo=$1 and a.id=$2
+      and l.agent=a.id and l.released is null and l.expires>a.key_expires`,
+      [repo, id],
+    )
+    await db.all(
+      `update waitlist w set expires=a.key_expires from agents a where a.repo=$1 and a.id=$2
+      and w.agent=a.id and w.expires>a.key_expires`,
+      [repo, id],
+    )
+  }
+  await log(
+    db,
+    repo,
+    'agent',
+    actor + ' replaced the key for ' + agent.name + ' ' + describeLifetime(lifetimeHours),
+  )
   return { ...agent, key }
 }
 export async function revoke(db, repo, id) {
@@ -85,11 +135,11 @@ export async function reserve(db, repo, input, owner = null, renew = null) {
   if (owner && data.agent && owner !== data.agent) fail(403, 'Agent mismatch')
   const agent = owner || data.agent
   if (!agent) fail(400, 'Select an agent')
-  const a = await db.one('select name from agents where id=$1 and repo=$2 and not revoked', [
-    agent,
-    repo,
-  ])
-  if (!a) fail(403, 'Unknown agent')
+  const a = await db.one(
+    'select name from agents where id=$1 and repo=$2 and not revoked and (key_expires is null or key_expires>clock_timestamp())',
+    [agent, repo],
+  )
+  if (!a) fail(403, 'Agent unavailable or key expired')
   const paths = [...new Set(data.paths.map(normalize))].sort()
   const hold = await db.one('select reason from holds where repo=$1 and issue=$2', [repo, data.issue])
   if (hold) fail(423, hold.reason)
@@ -139,8 +189,9 @@ export async function reserve(db, repo, input, owner = null, renew = null) {
         agent,
       ])
       const row = await db.one(
-        `insert into waitlist(id,repo,agent,issue,paths,ttl,request_key)
-       values($1,$2,$3,$4,$5,$6,$7) returning *`,
+        `insert into waitlist(id,repo,agent,issue,paths,ttl,request_key,expires)
+       values($1,$2,$3,$4,$5,$6,$7,least(clock_timestamp()+interval '2 hours',
+         (select key_expires from agents where id=$3))) returning *`,
         [randomUUID(), repo, agent, data.issue, paths, data.ttl || config.ttl, data.requestKey ?? null],
       )
       await log(db, repo, 'queue', a.name + ' joined the waiting list for #' + data.issue)
@@ -185,12 +236,14 @@ async function allocate(db, repo, { agent, name, issue, paths, ttl, requestKey, 
   const id = renew || ticket || randomUUID()
   const lease = renew
     ? await db.one(
-        `update leases set expires=greatest(expires,clock_timestamp()+$1*interval '1 minute') where id=$2 returning *`,
+        `update leases set expires=least(greatest(expires,clock_timestamp()+$1*interval '1 minute'),
+          (select key_expires from agents where id=leases.agent)) where id=$2 returning *`,
         [ttl, id],
       )
     : await db.one(
         `insert into leases(id,repo,agent,issue,paths,branch,expires,request_key)
- values($1,$2,$3,$4,$5,$6,clock_timestamp()+$7*interval '1 minute',$8) returning *`,
+ values($1,$2,$3,$4,$5,$6,least(clock_timestamp()+$7*interval '1 minute',
+   (select key_expires from agents where id=$3)),$8) returning *`,
         [id, repo, agent, issue, paths, `relay/${issue}-${id.slice(0, 12)}`, ttl, requestKey || null],
       )
   await db.all('update agents set seen=now() where id=$1', [agent])
@@ -247,13 +300,21 @@ export async function cancelWait(db, repo, id, owner = null) {
 }
 
 export async function promoteDue(db) {
-  const rows = await db.all('select distinct repo from waitlist')
+  const rows = await db.all(`select repo from waitlist union
+    select repo from agents where secret is not null and key_expires<=now()`)
   for (const { repo } of rows) {
     await db.tx(async (t) => {
       if (
         await t.one('select id from repos where id=$1 and not disabled for update skip locked', [repo])
-      )
+      ) {
+        const expired = await t.all(
+          `update agents set secret=null where repo=$1
+          and secret is not null and key_expires<=clock_timestamp() returning name`,
+          [repo],
+        )
+        for (const a of expired) await log(t, repo, 'agent', 'Key expired for ' + a.name)
         await handoff(t, repo)
+      }
     })
   }
 }
@@ -291,7 +352,8 @@ export async function snapshot(db, id) {
   if (!repo) fail(404, 'Repository unavailable')
   // A dashboard snapshot can run on one transaction-bound PostgreSQL client.
   const agents = await db.all(
-    'select id,name,seen,revoked,last_contact from agents where repo=$1 order by seen desc',
+    `select id,name,seen,revoked,last_contact,key_version,key_expires,
+      key_expires is not null and key_expires<=clock_timestamp() as expired from agents where repo=$1 order by seen desc`,
     [id],
   )
   const leases = await db.all(

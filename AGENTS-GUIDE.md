@@ -4,6 +4,18 @@ Install Node.js 24 on the worker. The adapter in `bin/relay.js` has no package d
 
 You can also download the adapter from the agent details dialog on your trusted Relay host. In the examples below, replace `bin/relay.js` with the path where you saved it.
 
+## Temporary agents and key replacement
+
+For a short test, open **Agents → Add agent** and set **Key lifetime** to one hour. You can also choose one day, seven days or 30 days. The default is no automatic expiry. Existing keys keep working after an upgrade.
+
+Relay shows the deadline in your browser's local time. The server checks its own clock on every request. Reservations and waiting requests end no later than the key deadline, even if the agent asks for more time. The background task clears expired key hashes and logs expiry while Relay is running. Access stops at the deadline even if that task is delayed.
+
+1. To continue with the same agent, open **Agents**, choose its name and select **Replace key**. Choose a lifetime and confirm. The old key immediately stops working. Only one administrator can replace a given version of the key.
+2. Save the new key in the agent's secret settings as `RELAY_TOKEN`. Restart the adapter and run `node bin/relay.js status`. Check for a fresh contact time in Relay.
+3. Check the branch and deadline before resuming. Replacement preserves existing branches. It can shorten a reservation or waiting time and never extends one. Renew expired work or reserve again before editing.
+
+Key expiry follows the usual reservation rules. A commit seen on time can finish review. If an agent should lose access permanently, use **Revoke agent** to release its reservations, remove it from the waiting list and recheck open work. Relay keys control Relay access only. Manage GitHub permissions separately.
+
 ## Command line
 
 ```sh

@@ -9,6 +9,10 @@ CREATE TABLE IF NOT EXISTS agents (
  unique(repo,name), unique(repo,id)
 );
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS last_contact timestamptz;
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS key_expires timestamptz;
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS key_version integer NOT NULL DEFAULT 1;
+CREATE INDEX IF NOT EXISTS expiring_agent_keys ON agents(key_expires)
+ WHERE key_expires IS NOT NULL AND secret IS NOT NULL;
 CREATE TABLE IF NOT EXISTS leases (
  id uuid primary key, repo text references repos on delete cascade, agent uuid,
  issue integer not null, paths text[] not null, branch text not null,

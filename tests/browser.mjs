@@ -84,9 +84,30 @@ try {
   await click('Agents')
   await click('Add agent')
   await page.locator('dialog input').fill('Browser tester')
+  await page.getByLabel('Key lifetime').selectOption('1')
   await click('Generate key')
   await wait('Agent key')
+  await page
+    .locator('dialog')
+    .getByText(/^Key expires /)
+    .waitFor()
   await click('Close')
+  await page.locator('.agentCard').filter({ hasText: 'Browser tester' }).click()
+  await click('Replace key')
+  await page.getByLabel('Key lifetime').selectOption('24')
+  for (const width of [320, 1280]) {
+    await page.setViewportSize({ width, height: 844 })
+    assert.ok(await page.locator('dialog').evaluate((d) => d.scrollWidth <= d.clientWidth))
+    if (process.env.SHOTS)
+      await page.screenshot({ path: process.env.SHOTS + '/replace-' + width + '.png' })
+  }
+  await click('Confirm replacement')
+  await wait('Agent key')
+  await click('Close')
+  assert.equal(
+    (await db.one("select key_version from agents where name='Browser tester'")).key_version,
+    2,
+  )
   await click('Settings')
   await page.getByLabel('Pause new leases and renewals').check()
   await click('Save policy')

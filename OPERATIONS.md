@@ -14,6 +14,14 @@ Use a test account on a trusted host. Check the GitHub App callback against the 
 2. With a disposable user, revoke personal authorization in GitHub. Check delivery of `github_app_authorization` with action `revoked`. Confirm the user loses access on the next request and the installation remains connected. A failed delivery delays this protection. Check webhook failures and redeliver the event. Sessions expire after 15 minutes.
 3. If the browser reports a dangerous site, stop sign-in and return to safety. Preserve the origin, path and time without query parameters. Check the deployed commit, service owner and redirect configuration. Review [Google Search Console security findings](https://support.google.com/webmasters/answer/9044101) for the verified property. Address any reported issues and follow Google's review process. Resume only after the warning clears. Passing application tests alone cannot establish browser safety.
 
+## Upgrading agent keys
+
+The schema adds a nullable expiry and a key version. Existing keys start at version one with no deadline. Upgrade all API servers and workers before creating temporary keys. Older processes ignore deadlines. Before rolling back to an older version, stop agent traffic and revoke temporary agents with the current version. Check the active agent list before reopening access.
+
+Test with a disposable agent. Reserve files, replace the key and confirm the old key receives HTTP 401. Confirm the new key sees the same branch and that the deadline did not move later. Check the agent's last contact after restarting its adapter. An expired key must receive HTTP 401 even if the cleanup task has not run yet. For a suspected compromise, revoke the agent and review its recent reservations, open branches and GitHub access.
+
+Restoring an old backup can restore a previously replaced key. Keep agent traffic closed until you reconcile replacements, revocations and repository removals since the backup. Replace any keys whose history you cannot verify. See [the agent guide](AGENTS-GUIDE.md#temporary-agents-and-key-replacement).
+
 ## Upgrading team reviews
 
 Back up the database and deploy the same revision to all workers before enabling independent review. Run **Recheck all** for each connected project. Earlier versions recorded a reviewer's login without a GitHub account ID. Relay requests another review for those ordinary branches and forks, even if their commits have not changed. Confirm a different reviewer can submit a new decision. Existing reserved work keeps its previous review policy unless an administrator opts in.

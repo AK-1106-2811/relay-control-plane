@@ -9,7 +9,17 @@ import { z } from 'zod'
 import { resolve } from 'node:path'
 import { hash, fail, enqueue, lock, log } from './db.js'
 import { signInRoutes } from './sessions.js'
-import { addAgent, reserve, release, snapshot, revoke, duration, cancelWait, handoff } from './leases.js'
+import {
+  addAgent,
+  rotateKey,
+  reserve,
+  release,
+  snapshot,
+  revoke,
+  duration,
+  cancelWait,
+  handoff,
+} from './leases.js'
 import { signature, revokeSessions, register, ingest, appClient } from './github.js'
 import { template, inspectBranch } from './protection.js'
 import { attest, engine, provider, setVerifier, withdrawRequest } from './core.js'
@@ -318,7 +328,12 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     }
   })
   app.post('/api/repos/:repo/agents', async (req, res) =>
-    res.json(await req.workspace((t) => addAgent(t, req.repo.id, req.body))),
+    res.json(await req.workspace((t) => addAgent(t, req.repo.id, req.body, req.user.login))),
+  )
+  app.post('/api/repos/:repo/agents/:id/rotate', async (req, res) =>
+    res.json(
+      await req.workspace((t) => rotateKey(t, req.repo.id, req.params.id, req.body, req.user.login)),
+    ),
   )
   app.post('/api/repos/:repo/agents/:id/revoke', async (req, res) => {
     await req.workspace((t) => revoke(t, req.repo.id, req.params.id))
@@ -357,32 +372,48 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     await req.workspace((t) => removeRule(t, req.repo.id, req.params.id, req.user.login))
     res.json({ ok: true })
   })
-  app.use('/v1', async (req, res, next) => {
-    const a = await db.one(
-      `select a.id,a.repo, (a.last_contact is null or a.last_contact<now()-interval '30 seconds') refresh
-       from agents a join repos r on r.id=a.repo where secret=$1 and not revoked and not disabled`,
-      [hash((req.get('Authorization') || '').replace(/^Bearer /, ''))],
-    )
-    if (!a) fail(401, 'Invalid agent key')
-    if (a.refresh)
-      await db.all(
-        "update agents set last_contact=now() where id=$1 and not revoked and (last_contact is null or last_contact<now()-interval '30 seconds')",
-        [a.id],
-      )
-    req.owner = a.id
-    req.repo = { id: a.repo }
-    req.workspace = db.tx
+  app.use('/v1', (req, res, next) => {
+    const digest = hash((req.get('Authorization') || '').replace(/^Bearer /, ''))
+    req.workspace = (fn) =>
+      db.tx(async (t) => {
+        // Rotation, revocation and disconnect take this same repository lock.
+        // Read the credential again after waiting so a superseded key cannot act.
+        const mode = req.method === 'GET' || req.method === 'HEAD' ? 'share' : 'update'
+        const repo = await t.one(
+          `select id from repos where not disabled and id=
+        (select repo from agents where secret=$1 and not revoked and (key_expires is null or key_expires>clock_timestamp())) for ${mode}`,
+          [digest],
+        )
+        if (!repo) fail(401, 'Invalid or expired agent key')
+        const a = await t.one(
+          `select id, (last_contact is null or last_contact<now()-interval '30 seconds') refresh
+       from agents where repo=$1 and secret=$2 and not revoked and (key_expires is null or key_expires>clock_timestamp())`,
+          [repo.id, digest],
+        )
+        if (!a) fail(401, 'Invalid or expired agent key')
+        if (a.refresh)
+          await t.all(
+            "update agents set last_contact=clock_timestamp() where id=$1 and (last_contact is null or last_contact<now()-interval '30 seconds')",
+            [a.id],
+          )
+        req.owner = a.id
+        req.repo = repo
+        return fn(t)
+      })
     next()
   })
   app.get('/v1/leases', async (req, res) =>
     res.json(
-      await db.all(
-        'select * from leases where agent=$1 and released is null and expires>clock_timestamp()',
-        [req.owner],
+      await req.workspace((t) =>
+        t.all('select * from leases where agent=$1 and released is null and expires>clock_timestamp()', [
+          req.owner,
+        ]),
       ),
     ),
   )
-  app.get('/v1/status', async (req, res) => res.json(await instructions(db, req.owner)))
+  app.get('/v1/status', async (req, res) =>
+    res.json(await req.workspace((t) => instructions(t, req.owner))),
+  )
   for (const path of ['/api/repos/:repo/leases', '/v1/leases']) {
     app.post([path, path + '/:id/renew'], async (req, res) => {
       const result = await req.workspace((t) =>
