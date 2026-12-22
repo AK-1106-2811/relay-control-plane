@@ -7,7 +7,9 @@ import { existsSync } from 'node:fs'
 import { connect, token, enqueue } from './db.js'
 import { application } from './app.js'
 import { appClient, ingest } from './github.js'
-import { runOne, maintain } from './worker.js'
+import { runOne, maintain, workers } from './worker.js'
+import { drain } from './operations.js'
+import { validateDatabase } from './config.js'
 import { lessonReview } from './lesson.js'
 import { queueTimer } from './leases.js'
 import { pathToFileURL } from 'node:url'
@@ -24,9 +26,9 @@ export function unseal(payload, key) {
   aes.setAuthTag(bytes.subarray(12, 28))
   return JSON.parse(Buffer.concat([aes.update(bytes.subarray(28)), aes.final()]).toString('utf8'))
 }
-export function manifest(origin, owner) {
+export function manifest(origin, owner, staging = false) {
   return {
-    name: 'Relay Lessons ' + owner,
+    name: (staging ? 'Relay Staging ' : 'Relay Lessons ') + owner,
     url: origin,
     hook_attributes: { url: origin + '/webhooks/github', active: true },
     redirect_url: origin + '/setup/return',
@@ -34,7 +36,7 @@ export function manifest(origin, owner) {
     setup_url: origin + '/auth/github',
     public: false,
     default_permissions: { checks: 'write', contents: 'read', issues: 'read', pull_requests: 'read' },
-    default_events: ['pull_request', 'issues', 'check_run'],
+    default_events: ['pull_request', 'issues', 'check_run', ...(staging ? ['push', 'merge_group'] : [])],
   }
 }
 export function restrictedClient(call, branch) {
@@ -106,9 +108,28 @@ function startJobs(db, repo, branch) {
     while (running) await new Promise((resolve) => setTimeout(resolve, 100))
   }
 }
-export async function serve() {
+export function validateStaging(env) {
+  if (
+    env.MODE !== 'staging' ||
+    env.PRACTICE_BRANCH ||
+    env.MODEL_URL ||
+    env.MODEL_NAME ||
+    env.MODEL_KEY ||
+    (env.BILLING_MODE && env.BILLING_MODE !== 'self-hosted') ||
+    env.STRIPE_SECRET_KEY ||
+    env.STRIPE_WEBHOOK_SECRET ||
+    env.STRIPE_PRICE_ID ||
+    env.STRIPE_LIVE === 'true' ||
+    env.NODE_TLS_REJECT_UNAUTHORIZED === '0' ||
+    (env.RELAY_REPO_ID && !/^\d+$/.test(env.RELAY_REPO_ID))
+  )
+    throw Error('Staging requires isolated local checks with payments disabled')
+  validateDatabase(env.DATABASE_URL)
+}
+export async function serve({ staging = false } = {}) {
   if (existsSync('/etc/secrets/relay.env')) process.loadEnvFile('/etc/secrets/relay.env')
   const env = process.env
+  if (staging) validateStaging(env)
   const origin = env.RENDER_EXTERNAL_URL || env.ORIGIN
   const owner = env.RELAY_OWNER_ID,
     repo = env.RELAY_REPO_ID,
@@ -118,11 +139,10 @@ export async function serve() {
     !env.DATABASE_URL ||
     !/^[a-f0-9]{64}$/.test(env.RELAY_MASTER_KEY) ||
     !/^\d+$/.test(owner) ||
-    !/^\d+$/.test(repo) ||
-    !/^relay-lab\/[a-zA-Z0-9_-]+$/.test(branch)
+    (!staging && (!/^\d+$/.test(repo) || !/^relay-lab\/[a-zA-Z0-9_-]+$/.test(branch)))
   )
     throw Error('Invalid private pilot settings')
-  Object.assign(env, { ORIGIN: origin, MODEL_NAME: 'git-lesson-v1', PROXY_HOPS: '1' })
+  Object.assign(env, { ORIGIN: origin, MODEL_NAME: staging ? '' : 'git-lesson-v1', PROXY_HOPS: '1' })
   const db = await connect(env.DATABASE_URL)
   await db.all(
     'create table if not exists relay_registration(singleton boolean primary key default true check(singleton),encrypted text not null)',
@@ -142,6 +162,12 @@ export async function serve() {
   function enable(config) {
     if (inner) return
     Object.assign(env, config)
+    if (staging) {
+      inner = application(db, false, ingest, null)
+      const stops = [workers(db), queueTimer(db)]
+      stop = () => Promise.all(stops.map((end) => end()))
+      return
+    }
     inner = application(db, false, async (t, event, delivery, p) => {
       if (event === 'installation' || event === 'installation_repositories')
         return ingest(t, event, delivery, p)
@@ -174,15 +200,15 @@ export async function serve() {
       maxAge: 600000,
       path: '/',
     })
-    const spec = JSON.stringify(manifest(origin, owner))
+    const spec = JSON.stringify(manifest(origin, owner, staging))
       .replaceAll('&', '&amp;')
       .replaceAll('"', '&quot;')
     res.type('html')
       .send(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Relay · Connect GitHub</title><style>body{background:#f7f8fd;color:#202439;font:16px/1.6 system-ui;margin:0;padding:8vh 5%}main{margin:auto;background:white;box-shadow:0 6px 30px #19193a09;border:1px solid #e1e4ed;padding:clamp(18px,5vw,46px);max-width:480px;border-radius:20px}b{color:#6253ed;font-size:21px}h1{line-height:1.2;letter-spacing:-1px}li{margin:16px 0}button{background:#6253ed;color:white;font:600 15px system-ui;padding:15px 20px;width:100%;border:none;border-radius:10px;cursor:pointer}small{display:block;margin-top:18px;color:#636d7d}</style></head>
-  <body><main><b>Relay</b><h1>Connect your practice repository</h1>
-  <ol><li>Create a private GitHub App owned by your account.</li><li>Choose <strong>Only select repositories</strong> and select your training repository.</li><li>Sign in with GitHub to open Relay and start the checks.</li></ol>
+  <body><main><b>Relay${staging ? ' · Staging' : ''}</b><h1>Connect your ${staging ? 'test' : 'practice'} repository</h1>
+  <ol><li>Create a private GitHub App owned by your account.</li><li>Choose <strong>Only select repositories</strong> and select your ${staging ? 'isolated test' : 'training'} repository.</li><li>Sign in with GitHub to open Relay and start the checks.</li></ol>
   <form method="post" action="https://github.com/settings/apps/new?state=${state}"><input type="hidden" name="manifest" value="${spec}"><button>Create private GitHub App →</button></form>
-  <small>GitHub grants read access to code, issues and PRs, plus permission to publish checks. Relay cannot push commits or merge PRs. This pilot compares Git exercises without sending code to an external model.</small></main></body></html>`)
+  <small>GitHub grants read access to code, issues and PRs, plus permission to publish checks. Relay cannot push commits or merge PRs. ${staging ? 'Local review only. AI and payments are disabled.' : 'This pilot compares Git exercises without sending code to an external model.'}</small></main></body></html>`)
   })
   root.get('/setup/return', async (req, res) => {
     if (inner) return res.redirect('/')
@@ -241,12 +267,10 @@ export async function serve() {
     res.status(500).send('Setup failed. Check the service log.')
   })
   const service = root.listen(Number(env.PORT || 4310), '0.0.0.0', () =>
-    console.log('Relay pilot ready'),
+    console.log(staging ? 'Relay staging ready' : 'Relay pilot ready'),
   )
-  process.once('SIGTERM', async () => {
-    service.close()
-    await stop?.()
-    await db.close()
-  })
+  const shutdown = drain(service, [() => stop?.()], db)
+  process.once('SIGTERM', shutdown)
+  return { service, shutdown }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await serve()

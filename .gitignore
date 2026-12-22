@@ -9,3 +9,9 @@ coverage/
 playwright-report/
 test-results/
 Relay-login-lab.html
+tmp/
+output/
+*.pem
+*.key
+*.dump
+*.pfx

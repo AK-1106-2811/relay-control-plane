@@ -7,3 +7,9 @@ dist
 tests
 test-results
 work
+tmp
+output
+*.pem
+*.key
+*.dump
+*.pfx

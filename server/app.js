@@ -4,6 +4,7 @@ import helmet from 'helmet'
 import cookieParser from 'cookie-parser'
 import { rateLimit } from 'express-rate-limit'
 import { RequestStore } from './rate.js'
+import { operations } from './operations.js'
 import { z } from 'zod'
 import { resolve } from 'node:path'
 import { token, hash, fail, enqueue, lock, log } from './db.js'
@@ -32,10 +33,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
       },
     }),
   )
-  app.get('/healthz', async (req, res) => {
-    await db.one('select 1')
-    res.json({ ok: true })
-  })
+  operations(app, db, demo ? null : env.METRICS_TOKEN)
   if (stripe)
     app.post(
       '/webhooks/stripe',
@@ -149,7 +147,9 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
         r.role !== 'reviewer' ||
         active.some((a) => a.id === r.id && a.installation === r.installation && a.team_reviews),
     )
-    const connected = repos.filter((r) => active.some((a) => a.id === r.id)).map((r) => r.id)
+    const connected = repos
+      .filter((r) => active.some((a) => a.id === r.id && a.installation === (r.installation ?? null)))
+      .map((r) => r.id)
     res.json({
       ...req.user,
       repos,
@@ -392,7 +392,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON' })
     if (err.status && err.status < 500)
       return res.status(err.status).json({ error: err.message, ...err.extra })
-    console.error('Request failed', err.code || err.http || err.name)
+    console.error('Request failed', res.get('X-Request-Id'), err.code || err.http || err.name)
     res.status(500).json({ error: 'Request failed. Check the service configuration and try again.' })
   })
   return app

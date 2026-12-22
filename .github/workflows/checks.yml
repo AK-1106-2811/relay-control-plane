@@ -24,6 +24,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm run build
       - run: npm test
       - name: Check PostgreSQL workflows and concurrent requests
@@ -33,3 +34,25 @@ jobs:
         env:
           RELAY_TEST_DB: postgresql://postgres:relaytest@localhost/relay_ci
       - run: node tests/browser.mjs
+      - run: node tests/login-lab.mjs --offline && node tests/login-browser.mjs
+      - name: Restore a disposable backup and check the queued work
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$PG_CONTAINER" pg_dump -U postgres -Fc -f /tmp/check.dump relay_ci
+          docker exec "$PG_CONTAINER" createdb -U postgres relay_restore
+          docker exec "$PG_CONTAINER" pg_restore -U postgres --exit-on-error --no-owner -d relay_restore /tmp/check.dump
+          test "$(docker exec "$PG_CONTAINER" psql -XAt -U postgres -d relay_restore -c 'select count(*),max(revision) from jobs')" = '1|300'
+      - name: Start production image on loopback with disposable credentials
+        run: |
+          docker build -t relay:check .
+          export GH_PRIVATE_KEY="$(openssl genrsa 2048 2>/dev/null)"
+          export GH_WEBHOOK_SECRET="$(openssl rand -hex 32)"
+          docker run --name relay-check --network host --detach \
+            -e GH_PRIVATE_KEY -e GH_WEBHOOK_SECRET -e GH_APP_ID=1 -e GH_APP_SLUG=fixture \
+            -e GH_CLIENT_ID=fixture -e GH_CLIENT_SECRET=fixture -e ORIGIN=https://example.org \
+            -e DATABASE_URL=postgresql://postgres:relaytest@127.0.0.1/postgres relay:check
+          trap 'docker logs relay-check; docker stop --time 30 relay-check' EXIT
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:4310/readyz
+          curl -fsS http://127.0.0.1:4310/livez
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4310/api/me)" = 401

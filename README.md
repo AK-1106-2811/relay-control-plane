@@ -57,6 +57,8 @@ The [product note](PRODUCT.md) explains what existing tools cover, the feature h
 
 ## Live deployment
 
+Use the [operations guide](OPERATIONS.md) for staging, health checks, monitoring, backup verification and rollback. The separate [classroom pilot](HOSTED-PILOT.md) runs a different review policy.
+
 Use a test repository first. By default every PR needs a unique Relay branch and a single same-repository issue reference. For a repository with both agents and other contributors, select **Accept pull requests without reservations** at setup or in Settings.
 
 Ordinary branches and forks then go through local checks and require confirmation from someone other than the PR author, even an administrator. Review the description, changes, tests and other open proposals on GitHub. The setting applies to any ordinary branch, including a bot's. It cannot establish who actually wrote the code. Enforce reservations in agent runners. The `relay/` prefix and previously reserved PRs keep the stricter policy. Only an authorized reserved revision can enter the AI comparison. Unreserved peers are compared locally for shared paths and matching edits, which can miss behavioral conflicts.
@@ -65,7 +67,7 @@ For forks, Relay follows PR events and checks the head commit in the base reposi
 
 ### 1. Provision the service
 
-- Use a persistent PostgreSQL database and an always-on Node.js service reachable through a public HTTPS origin. No Redis or separate queue is required. Give Relay its own database and a role allowed to create the tables and indexes in `server/schema.sql`. Back up the database before upgrades. Start one instance for initial schema creation.
+- Use a persistent PostgreSQL database and an always-on Node.js service reachable through a public HTTPS origin. No Redis or separate queue is required. Give Relay its own database and a role allowed to create the tables and indexes in `server/schema.sql`. Back up the database before upgrades. A PostgreSQL transaction lock serializes schema creation when multiple instances start.
 - Copy `.env.example` to `.env` locally or set those variables in your host's secret settings. Set `MODE=live`, the exact HTTPS origin with no trailing slash, `DATABASE_URL` with verified TLS, and `PROXY_HOPS` to the number of trusted reverse proxies. Leave that variable unset for direct connections. Restrict direct network access behind a proxy.
 - Leave `MODEL_URL`, `MODEL_NAME` and `MODEL_KEY` empty for local review only. To offer AI review, set all three. Use a full HTTPS chat completions endpoint with JSON object output. `MAX_CONTEXT_BYTES` bounds each patch and each serialized model input (default 160,000 UTF-8 bytes). Leave additional room for instructions and output. Local mode compares separately indexed edits without a combined model input limit.
 - Before enabling AI, review the provider's retention policy and confirm your team can share all open changes. Restrict outbound traffic to GitHub and the approved provider. Keep credentials in the host's secret store.

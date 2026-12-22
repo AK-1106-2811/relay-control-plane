@@ -488,6 +488,7 @@ export function workers(db, client = appClient, model) {
       } catch (e) {
         console.error('Worker database error', e.code)
       }
+      if (stopped) break
       // Back off when no work is due. A local webhook wakes sleeping workers.
       await new Promise((resolve) => {
         const wake = () => {
@@ -501,14 +502,19 @@ export function workers(db, client = appClient, model) {
     }
   }
   const loops = Array.from({ length: Math.min(10, Number(process.env.WORKERS || 2)) }, loop)
-  const timer = setInterval(
-    () => maintain(db).catch((e) => console.error('Maintenance failed', e.code)),
-    300000,
-  )
+  let maintenance
+  const timer = setInterval(() => {
+    if (!maintenance)
+      maintenance = maintain(db)
+        .catch((e) => console.error('Maintenance failed', e.code))
+        .finally(() => {
+          maintenance = null
+        })
+  }, 300000)
   return async () => {
     stopped = true
     process.emit('relay:queued')
     clearInterval(timer)
-    await Promise.all(loops)
+    await Promise.all([...loops, maintenance])
   }
 }

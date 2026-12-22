@@ -23,7 +23,13 @@ export async function connect(url, dir) {
   const schema = await readFile(new URL('./schema.sql', import.meta.url), 'utf8')
   if (pool) {
     pool.on('error', (e) => console.error('Postgres connection error', e.code))
-    await pool.query(schema)
+    // Concurrent cold starts must never interleave schema initialization.
+    try {
+      await pool.query('select pg_advisory_xact_lock(727650231);\n' + schema)
+    } catch (error) {
+      await pool.end()
+      throw error
+    }
   } else await client.exec(schema)
   return {
     ...wrap(client),
