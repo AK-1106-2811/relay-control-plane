@@ -1099,7 +1099,7 @@ function SettingsPage() {
           Save policy
         </Button>
       </section>
-      {!user.demo && !user.practice && <Protection />}
+      {!user.demo && !user.practice && <Protection key={repo.id + '/' + repo.branch} />}
       <section className="panel pad stack">
         <h2>GitHub connection</h2>
         <p>
@@ -1998,8 +1998,9 @@ function Protection() {
     <section className="panel pad stack">
       <h2>Protect {repo.branch}</h2>
       <p>
-        Download a disabled ruleset for this app. Import it in GitHub, review your existing CI
-        requirements and activate the rule when your team is ready.
+        A failed Relay check only stops a merge when GitHub requires it. Check your branch first. To add
+        the rule, import the disabled ruleset in GitHub, review it alongside your other tests and
+        activate it when ready.
       </p>
       <a className="btn" download href={url + '/ruleset'}>
         <Download />
@@ -2017,13 +2018,34 @@ function Protection() {
         <ShieldCheck />
         {loading ? 'Checking…' : 'Check active rules'}
       </Button>
-      {err && <div className="warn">{err}</div>}
-      {rules && (
+      {err && (
+        <div role="alert" className="warn">
+          {err} Treat checks as advisory until verified.
+        </div>
+      )}
+      {rules && !rules.rulesAvailable && (
+        <div role="status" className="warn">
+          {rules.protected
+            ? 'GitHub reports branch protection, but Relay could not verify which checks are required.'
+            : 'GitHub reports this branch is unprotected. A failed Relay check will not stop a merge.'}{' '}
+          Check your GitHub plan and repository permissions.
+        </div>
+      )}
+      {rules?.rulesAvailable && (
         <>
+          {(!rules.pull || !rules.check || !rules.complete) && (
+            <div role="status" className="warn">
+              {rules.complete
+                ? 'The active rules do not require both a pull request and this Relay app.'
+                : 'GitHub returned a full page of rules. This check may be incomplete.'}{' '}
+              Verify merge restrictions in GitHub before relying on Relay.
+            </div>
+          )}
           <div>
             {[
               ['check', 'Relay check tied to this app'],
               ['pull', 'Pull request required'],
+              ['strict', 'Up-to-date branch required for Relay'],
               ['queue', 'Merge queue enabled'],
             ].map(([key, label]) => (
               <div className="listitem" key={key}>

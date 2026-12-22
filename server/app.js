@@ -10,7 +10,7 @@ import { resolve } from 'node:path'
 import { token, hash, fail, enqueue, lock, log } from './db.js'
 import { addAgent, reserve, release, snapshot, revoke, duration, cancelWait, handoff } from './leases.js'
 import { signature, signIn, register, ingest, appClient } from './github.js'
-import { template, inspect } from './protection.js'
+import { template, inspectBranch } from './protection.js'
 import { attest, engine, provider, setVerifier } from './core.js'
 import { billingClient, accounts, checkout, billingWebhook, portal, refreshBilling } from './billing.js'
 import { subscription, periodLimit, liveMode, setBudget } from './meter.js'
@@ -317,8 +317,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     )
     const call = await appClient(r)
     try {
-      const rules = await call('/rules/branches/' + encodeURIComponent(r.branch) + '?per_page=100')
-      res.json(inspect(rules, env.GH_APP_ID))
+      res.json(await inspectBranch(call, r.branch, env.GH_APP_ID))
     } catch {
       fail(409, 'Cannot inspect active rules. Check permissions and plan eligibility on GitHub.')
     }

@@ -143,8 +143,13 @@ test('two-agent live API, repository isolation, explicit AI consent and scoped h
       })),
     }
   }
-  async function run(group = false) {
-    await enqueue(db, id, group ? 'merge' : 'sync', group ? { base_sha: 'base', head_sha: 'group' } : {})
+  async function run(group = false, ref = 'main') {
+    await enqueue(
+      db,
+      id,
+      group ? 'merge' : 'sync',
+      group ? { base_sha: 'base', head_sha: 'group', base_ref: 'refs/heads/' + ref } : {},
+    )
     await db.all('update jobs set due=now()')
     await runOne(db, client, model)
     assert.equal(await db.one('select error from jobs'), undefined)
@@ -176,6 +181,8 @@ test('two-agent live API, repository isolation, explicit AI consent and scoped h
   assert.equal(p.status, 'Verified')
   assert.equal(p.detail.decision.actor, 'sam')
   assert.equal(p.detail.decision.note, note)
+  await run(true, 'unrelated')
+  assert.equal(checks.at(-1).conclusion, 'failure')
   await run(true)
   assert.equal(checks.at(-1).conclusion, 'success')
   issues[0].body = 'New requirement'

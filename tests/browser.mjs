@@ -187,6 +187,28 @@ try {
   assert.equal((await db.one("select actor from attestations where repo='708'")).actor, 'sam')
   await checkReview('success')
   await click('Settings')
+  const protection = '**/api/repos/708/protection'
+  await page.route(protection, (route) =>
+    route.fulfill({ json: { protected: false, rulesAvailable: false } }),
+  )
+  await click('Check active rules')
+  await page.getByText(/GitHub reports this branch is unprotected/).waitFor()
+  await page.unroute(protection)
+  await page.route(protection, (route) =>
+    route.fulfill({
+      json: {
+        rulesAvailable: true,
+        complete: true,
+        check: true,
+        strict: true,
+        pull: true,
+        queue: false,
+      },
+    }),
+  )
+  await click('Check active rules')
+  await page.getByText('Up-to-date branch required for Relay').waitFor()
+  assert.equal(await page.getByText(/GitHub reports this branch is unprotected/).count(), 0)
   assert.equal(await mixed.isChecked(), true)
   await wait('AI subscription · Test mode')
   await page.getByLabel('Daily AI request limit').fill('12')

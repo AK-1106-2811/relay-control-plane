@@ -431,6 +431,7 @@ export async function group(db, j, repo, call, model) {
   const candidates = all.filter(
     (x) =>
       x.pr.base.sha === g.base_sha &&
+      (!g.base_ref || g.base_ref === 'refs/heads/' + x.pr.base.ref) &&
       x.complete &&
       files.length < 300 &&
       patchKey(x.files) === patchKey(files),
