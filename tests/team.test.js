@@ -214,6 +214,91 @@ const confirm = '/reviews/2/confirm',
 const correction = 'Cover the empty cart case and check rounding.'
 const review = (p) => ({ note: 'Checked both totals and tests', digest: p.detail.digest })
 
+test('activity search and export keep all matching pages stable and private across new inserts', async (t) => {
+  const { db, author, kim } = await setup(t)
+  await db.all("insert into repos(id,name) values('6','other/team')")
+  await db.all(`insert into events(repo,kind,message,at)
+    select '5','handoff','Blue checked 10%_ of #42 '||n,now()-interval '2 days' from generate_series(1,1003) n`)
+  await db.all(`insert into events(repo,kind,message,at) values
+    ('5','handoff','Blue checked 10%_ of #42 old',now()-interval '31 days'),
+    ('5','handoff','Blue checked 100 of #42 today',now()),
+    ('6','handoff','Blue checked 10%_ of #42 other',now()),
+    ('5','agent','Blue checked 10%_ of #42 agent',now())`)
+  const query = { query: 'blue CHECKED 10%_', kind: 'handoff', days: 7 }
+  const first = await author('/activity', query)
+  const compact = await author('?activity=latest')
+  assert.deepEqual(compact.events, [{ id: first.window.through }])
+  assert.equal((await author()).events.length, 300)
+  assert.equal(first.items.length, 50)
+  assert.equal(first.window.count, 1003)
+  assert.deepEqual(first.kinds, [
+    { kind: 'agent', count: 1 },
+    { kind: 'handoff', count: 1003 },
+  ])
+  assert.equal(first.items[0].message, 'Blue checked 10%_ of #42 1003')
+  assert.equal((await author('/activity', { ...query, days: 1 })).window.count, 0)
+  assert.equal((await author('/activity', { ...query, days: 30 })).window.count, 1003)
+  const input = { ...query, window: first.window }
+  await db.all(
+    "insert into events(repo,kind,message) values('5','handoff','Blue checked 10%_ of #42 new')",
+  )
+  const second = await author('/activity', { ...input, before: first.next })
+  assert.equal(second.items[0].message, 'Blue checked 10%_ of #42 953')
+  const exported = await author('/activity/export', input)
+  assert.equal(exported.length, 1003)
+  assert.equal(new Set(exported.map((e) => e.id)).size, 1003)
+  assert.ok(
+    exported.every(
+      (e, i) =>
+        e.repo === '5' && e.kind === 'handoff' && e.message === 'Blue checked 10%_ of #42 ' + (1003 - i),
+    ),
+  )
+  assert.equal((await author('/activity', query)).window.count, 1004)
+  await kim('/activity', {}, 403)
+  await kim('/activity/export', input, 403)
+  await author('/activity', { ...query, repo: '6' }, 400)
+  await author('/activity', { ...input, before: 'not-a-number' }, 400)
+  await author('/activity', { ...input, before: '9223372036854775808' }, 400)
+  await author('/activity/export', query, 400)
+  await author('/activity/export', { ...input, kind: 'agent' }, 409)
+  const empty = await author('/activity', { query: 'nothing matches' })
+  assert.deepEqual(
+    await author('/activity/export', { query: 'nothing matches', window: empty.window }),
+    [],
+  )
+})
+
+test('losing access mid-export prevents a partial activity file from completing', async (t) => {
+  const { db, base, author } = await setup(t)
+  await db.all(`insert into events(repo,kind,message)
+    select '5','handoff','Reserved cart.js for #'||n from generate_series(1,550) n`)
+  const page = await author('/activity', {})
+  const tx = db.tx
+  let revoked = false
+  db.tx = async (fn) => {
+    const result = await tx(fn)
+    if (result?.items?.length === 500) {
+      await db.all('delete from sessions where id=$1', [hash('sam')])
+      revoked = true
+    }
+    return result
+  }
+  await assert.rejects(async () => {
+    const res = await fetch(base + '/api/repos/5/activity/export', {
+      method: 'POST',
+      headers: {
+        cookie: 'sid=sam',
+        origin: process.env.ORIGIN,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ window: page.window }),
+    })
+    await res.json()
+  }, TypeError)
+  assert.ok(revoked)
+  await author('/activity', {}, 401)
+})
+
 test('a newer commit on paused work remains blocked and the agent waits for a fresh review after resume', async (t) => {
   const { pr, run, author, status, kim } = await setup(t)
   pr.body = ''

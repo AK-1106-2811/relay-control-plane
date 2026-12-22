@@ -1640,3 +1640,80 @@ body:has(dialog[open]) {
 .labHint a {
   white-space: nowrap;
 }
+.activityLog {
+  scroll-margin-top: 80px;
+}
+.logHeading,
+.logPager,
+.logFilters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.logHeading,
+.logFilters {
+  padding: 16px 22px;
+  justify-content: space-between;
+  font-weight: 550;
+  font-size: 13px;
+}
+.logHeading small {
+  display: block;
+  font-size: 12px;
+  font-weight: 430;
+  margin-top: 4px;
+  color: #545f75;
+  line-height: 1.5;
+}
+.logFilters {
+  align-items: flex-end;
+  border-block: 1px solid var(--line);
+  background: #f8f9fd;
+}
+.logFilters label {
+  display: grid;
+  gap: 6px;
+  flex: 1 1 134px;
+  min-width: 0;
+  font-size: 12px;
+}
+.logFilters label:first-child {
+  flex: 2 1 200px;
+}
+.logFilters :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+}
+.activityLog .warn {
+  margin: 14px 20px;
+}
+.activityLog .listitem > div {
+  min-width: 0;
+}
+.activityLog .listitem > svg {
+  flex-shrink: 0;
+}
+.activityLog .logHeading:last-child {
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 640px) {
+  .logFilters,
+  .logHeading {
+    padding: 14px;
+  }
+  .logFilters label:first-child {
+    flex-basis: 100%;
+  }
+  .logFilters label {
+    flex-basis: 115px;
+  }
+  .logFilters .btn,
+  .logPager .btn {
+    flex: 1;
+  }
+  .logPager {
+    width: 100%;
+  }
+}

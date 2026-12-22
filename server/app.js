@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser'
 import { rateLimit } from 'express-rate-limit'
 import { RequestStore } from './rate.js'
 import { operations } from './operations.js'
+import { activity, exportActivity } from './activity.js'
 import { z } from 'zod'
 import { resolve } from 'node:path'
 import { hash, fail, enqueue, lock, log } from './db.js'
@@ -171,10 +172,10 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     if (!req.repo) fail(403, 'Repository administration permission required')
     // Revalidate the session once the workspace is locked. A concurrent removal
     // can invalidate an earlier permission check, even on the same installation.
-    req.workspace = (fn) =>
+    req.workspace = (fn, readOnly = false) =>
       db.tx(async (t) => {
         if (!demo) {
-          const mode = req.method === 'GET' ? 'share' : 'update'
+          const mode = readOnly || req.method === 'GET' ? 'share' : 'update'
           const row = await t.one(
             `select installation,team_reviews from repos where id=$1 and not disabled for ${mode}`,
             [req.repo.id],
@@ -241,13 +242,17 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
   })
   app.get('/api/repos/:repo', async (req, res) => {
     const data = await req.workspace(async (t) => {
-      const view = await snapshot(t, req.repo.id)
+      const view = await snapshot(t, req.repo.id, req.query.activity === 'latest')
       if (stripe && !req.user.practice) view.plan = await subscription(t, view.repo, req.user.userId)
       return view
     })
     data.repo.verifier = req.user.practice ? 'lesson' : engine(data.repo)
     res.json(data)
   })
+  app.post('/api/repos/:repo/activity', async (req, res) =>
+    res.json(await req.workspace((t) => activity(t, req.repo.id, req.body), true)),
+  )
+  app.post('/api/repos/:repo/activity/export', exportActivity)
   if (stripe) {
     app.post('/api/repos/:repo/checkout', paymentLimit, async (req, res) => {
       res.json(await checkout(db, stripe, req.repo, req.user))

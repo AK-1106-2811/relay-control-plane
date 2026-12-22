@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS events (
  message text, at timestamptz default clock_timestamp()
 );
 CREATE INDEX IF NOT EXISTS event_time ON events(repo,at desc);
+CREATE INDEX IF NOT EXISTS activity_by_id ON events(repo,id desc);
 CREATE TABLE IF NOT EXISTS deliveries (id text primary key, at timestamptz default now());
 CREATE TABLE IF NOT EXISTS jobs (
  repo text references repos on delete cascade, target text, payload jsonb, revision bigint default 1,

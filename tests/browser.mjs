@@ -124,6 +124,43 @@ try {
     (await db.one("select key_version from agents where name='Browser tester'")).key_version,
     2,
   )
+  await db.all(`insert into events(repo,kind,message,at)
+   select 'demo','lease','Codex Blue reserved cart.js for #'||n,now()-n*interval '1 minute'
+   from generate_series(510,1,-1) n`)
+  await click('Activity log')
+  await page.locator('.toast').waitFor({ state: 'hidden' })
+  await page.locator('.activityLog .listitem').first().waitFor()
+  await page.getByLabel('Search messages').fill('Codex Blue')
+  await page.getByLabel('Time period').selectOption('1')
+  await page.getByLabel('Event type').selectOption('lease')
+  assert.ok(await page.getByRole('button', { name: 'Export all matches' }).isDisabled())
+  await click('Apply')
+  await wait('1–50 of 510 events')
+  await page.getByRole('button', { name: 'Older' }).first().click()
+  await wait('51–100 of 510 events')
+  assert.match(
+    await page.locator('.activityLog .listitem').first().innerText(),
+    /Codex Blue reserved cart.js for #51/,
+  )
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 844 })
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+    if (process.env.SHOTS)
+      await page.screenshot({ path: process.env.SHOTS + '/activity-' + width + '.png' })
+  }
+  const download = page.waitForEvent('download')
+  await click('Export all matches')
+  const file = await download
+  assert.equal(file.suggestedFilename(), 'relay-events.json')
+  const entries = JSON.parse(
+    await (await import('node:fs/promises')).readFile(await file.path(), 'utf8'),
+  )
+  assert.equal(entries.length, 510)
+  assert.equal(entries.at(-1).message, 'Codex Blue reserved cart.js for #510')
+  await page.getByRole('button', { name: 'Newer' }).first().click()
+  await wait('1–50 of 510 events')
+  await click('Reset')
+  await page.getByRole('button', { name: 'Refresh', exact: true }).waitFor()
   await click('Settings')
   await page.getByLabel('Pause new leases and renewals').check()
   await click('Save policy')

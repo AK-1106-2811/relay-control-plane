@@ -347,7 +347,7 @@ export async function release(db, repo, id, owner = null) {
   await log(db, repo, 'release', 'Released lease for #' + l.issue)
   await handoff(db, repo)
 }
-export async function snapshot(db, id) {
+export async function snapshot(db, id, compact = false) {
   const repo = await db.one('select * from repos where id=$1 and not disabled', [id])
   if (!repo) fail(404, 'Repository unavailable')
   // A dashboard snapshot can run on one transaction-bound PostgreSQL client.
@@ -361,7 +361,12 @@ export async function snapshot(db, id) {
     [id],
   )
   const pulls = await db.all('select * from pulls where repo=$1 order by updated desc,num desc', [id])
-  const events = await db.all('select * from events where repo=$1 order by at desc limit 300', [id])
+  const events = await db.all(
+    compact
+      ? 'select e.id::text as id from events e where repo=$1 order by e.id desc limit 1'
+      : 'select * from events where repo=$1 order by at desc,id desc limit 300',
+    [id],
+  )
   const jobs = await db.all('select target,attempts,error,due,until_time from jobs where repo=$1', [id])
   const series = await db.all(
     `select kind,floor(extract(epoch from (now()-at))/3600)::int as hour,count(*)::int as n from events where repo=$1 and at>now()-interval '24 hours' group by kind,hour`,

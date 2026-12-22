@@ -48,6 +48,7 @@ import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import './style.css'
 import { Billing, Subscriptions } from './Billing.jsx'
+import { ActivityLog } from './ActivityLog.jsx'
 import {
   VerificationChoice,
   VerifySettings,
@@ -341,7 +342,7 @@ function Shell() {
   async function refresh() {
     const n = ++seq.current
     try {
-      const d = await api(base)
+      const d = await api(base + '?activity=latest')
       if (seq.current === n) {
         setData(d)
         setErr('')
@@ -623,19 +624,6 @@ function Shell() {
                   Recheck all
                 </Button>
               )}
-              {page === 'Activity log' && (
-                <a
-                  className="btn"
-                  download="relay-events.json"
-                  href={
-                    'data:application/json;charset=utf-8,' +
-                    encodeURIComponent(JSON.stringify(events, null, 2))
-                  }
-                >
-                  <Download />
-                  Export
-                </a>
-              )}
             </div>
           </div>
           {page === 'Overview' ? (
@@ -659,7 +647,7 @@ function Shell() {
           ) : page === 'Agents' ? (
             <Agents />
           ) : page === 'Activity log' ? (
-            <Events />
+            <ActivityLog key={repo.id} repo={repo.id} latest={events[0]?.id} />
           ) : page === 'Settings' ? (
             <SettingsPage />
           ) : (
@@ -1126,43 +1114,6 @@ function Agents() {
       })}
       {!list.length && <Empty>Add an agent to issue its first key.</Empty>}
     </div>
-  )
-}
-function Events() {
-  const { events } = useApp()
-  const [kind, set] = useState('')
-  const items = events.filter((e) => !kind || e.kind === kind)
-  return (
-    <section className="panel">
-      <div className="panelHead">
-        <h2>Recent events</h2>
-        <select className="end" value={kind} onChange={(e) => set(e.target.value)}>
-          <option value="">All events</option>
-          {[...new Set(events.map((e) => e.kind))].map((k) => (
-            <option value={k} key={k}>
-              {k}
-            </option>
-          ))}
-        </select>
-      </div>
-      {items.map((e) => (
-        <div key={e.id} className="listitem">
-          {['collision', 'error', 'blocked'].includes(e.kind) ? (
-            <TriangleAlert color="#de8116" />
-          ) : (
-            <Activity />
-          )}
-          <div>
-            {e.message}
-            <small>{e.kind}</small>
-          </div>
-          <span className="end" title={new Date(e.at).toLocaleString()}>
-            {ago(e.at)}
-          </span>
-        </div>
-      ))}
-      {!items.length && <Empty>No events recorded</Empty>}
-    </section>
   )
 }
 function SettingsPage() {

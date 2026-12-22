@@ -123,6 +123,12 @@ Open one small PR from the returned branch with `Fixes #123` in its description.
 
 If [GitHub Merge Queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue) is available, use one PR per group and build concurrency one. Ensure Actions workflows run for `merge_group` as well as `pull_request`. Configure strict up-to-date checks according to your queue policy. Relay checks that the queued patch matches exactly one verified open PR against the same base. Unmatched, combined or truncated groups fail. Without queue access, require checks, reviews and an up-to-date branch, then merge sequentially through GitHub. Relay has no merge permission.
 
+## Finding a decision in the activity log
+
+Administrators can open **Activity log**, choose the last 24 hours, 7 days or 30 days, and search the event messages. For example, enter `#244` to find messages containing that text. The search ignores case and treats punctuation literally. Choose an event type and press **Apply**. The list shows 50 matches at a time, most recently recorded first. **Refresh** includes newer activity. **Reset** restores all types and the 30-day range.
+
+**Export all matches** downloads a JSON array for the entire filtered result, including pages you have not opened. The log shows local times and the file uses UTC. The server reads 500 rows at a time and rechecks the session and installation between batches. If the session ends, access changes or matching events age out, refresh the search and try again after regaining access. Store the file privately. It can contain repository names, file paths, issue titles and user names. Exports cover the current workspace. Previously disconnected workspaces stay in their separate archive.
+
 ## Operational behavior
 
 - A row lock on the repository serializes lease mutations for that repository. The clock and expiration checks run in PostgreSQL. Locks for different repositories are independent. Scope comparison checks issue number, normalized path boundaries, both sides of renames and operator-confirmed file links. Case-folding is conservative for collisions and exact for scope verification.

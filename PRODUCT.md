@@ -41,7 +41,7 @@ Use one test repository and one team. Compare two similar periods with the same 
 | Did the team ship faster? | Compare median and tail time from first PR to accepted merge, plus human review minutes and reruns per accepted change. |
 | Is it economical? | Divide actual provider charges and hosting expenses by accepted changes. Track calls per repository and queue age. |
 
-The demo collision counter counts refused requests, including retries. It does not estimate tokens, money or hours saved. The activity export contains up to 300 recent events. For a long pilot retain GitHub and runner logs separately.
+The demo collision counter counts refused requests, including retries. It does not estimate tokens, money or hours saved. Administrators can search and export matching events from the last 30 days. For a longer pilot export before the oldest events expire and keep GitHub and runner logs separately. Receipt times show when Relay heard from an agent. Use GitHub to verify when a push occurred.
 
 ## Commercial scope
 
