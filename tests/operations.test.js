@@ -57,7 +57,13 @@ test('the staging registration is private and refuses classroom, AI and paid set
   const spec = manifest('https://relay.example.com', '1234', true)
   assert.equal(spec.public, false)
   assert.equal(spec.default_permissions.contents, 'read')
-  assert.ok(spec.default_events.includes('merge_group'))
+  assert.deepEqual(spec.default_events, ['pull_request', 'issues', 'check_run', 'push'])
+  assert.deepEqual(spec.default_permissions, {
+    checks: 'write',
+    contents: 'read',
+    issues: 'read',
+    pull_requests: 'read',
+  })
   assert.ok(spec.default_events.includes('push'))
   assert.ok(!manifest(spec.url, '1234').default_events.includes('push'))
 })

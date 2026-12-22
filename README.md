@@ -85,7 +85,8 @@ Follow [GitHub's registration guide](https://docs.github.com/en/apps/creating-gi
 | Webhook URL | `https://YOUR-HOST/webhooks/github` |
 | Webhook secret | Generate at least 32 random bytes and use the same value in `GH_WEBHOOK_SECRET` |
 | Repository permissions | Read metadata, contents, issues and pull requests. Read and write checks. |
-| Events | Pull request, Issues, Push, Check run and Merge group. Relay also handles installation and repository removal events. |
+| Events | Pull request, Issues, Push and Check run. Relay also handles installation and repository removal events. |
+| Optional merge queue | Grant read access to Merge queues before subscribing to [Merge group events](https://docs.github.com/en/webhooks/webhook-events-and-payloads#merge_group). Staging omits both. |
 | Environment | `GH_APP_ID` numeric App ID, `GH_APP_SLUG`, `GH_CLIENT_ID`, `GH_CLIENT_SECRET` and `GH_PRIVATE_KEY` including the PEM header and footer |
 
 The private key can contain real newlines or escaped `\n` sequences. Install the app on selected repositories. Sign in with GitHub as an administrator and connect the intended repository. Relay lists non-archived repositories where the GitHub user token reports admin permission. The session expires after 15 minutes. Sign in again after changing installations. No user OAuth access token is stored.

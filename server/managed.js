@@ -36,7 +36,8 @@ export function manifest(origin, owner, staging = false) {
     setup_url: origin + '/auth/github',
     public: false,
     default_permissions: { checks: 'write', contents: 'read', issues: 'read', pull_requests: 'read' },
-    default_events: ['pull_request', 'issues', 'check_run', ...(staging ? ['push', 'merge_group'] : [])],
+    // Staging has no merge queue permission. GitHub rejects unmatched event subscriptions.
+    default_events: ['pull_request', 'issues', 'check_run', ...(staging ? ['push'] : [])],
   }
 }
 export function restrictedClient(call, branch) {
