@@ -72,7 +72,8 @@ function startJobs(db, repo, branch) {
         again = false
         while (!closed && (await runOne(db, client, lessonReview))) {}
         const next = await db.one(
-          `select min(extract(epoch from (greatest(due,case when owner is not null then until_time else due end)-now()))) seconds from jobs`,
+          `select min(extract(epoch from (greatest(due,g.retry_at,case when owner is not null then until_time else due end)-now()))) seconds
+           from jobs j join repos r on j.repo=r.id left join github_limits g on g.installation=r.installation`,
         )
         if (next?.seconds != null)
           timer = setTimeout(drain, Math.max(1200, Number(next.seconds) * 1000 + 50))

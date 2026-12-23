@@ -39,10 +39,21 @@ jobs:
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
+          export RELAY_RECOVERY_DB=postgresql://postgres:relaytest@localhost/relay_ci
+          node bin/recovery.js record "$RUNNER_TEMP/relay-inventory.json"
           docker exec "$PG_CONTAINER" pg_dump -U postgres -Fc -f /tmp/check.dump relay_ci
           docker exec "$PG_CONTAINER" createdb -U postgres relay_restore
           docker exec "$PG_CONTAINER" pg_restore -U postgres --exit-on-error --no-owner -d relay_restore /tmp/check.dump
           test "$(docker exec "$PG_CONTAINER" psql -XAt -U postgres -d relay_restore -c 'select count(*),max(revision) from jobs')" = '1|300'
+          export RELAY_RECOVERY_DB=postgresql://postgres:relaytest@localhost/relay_restore
+          node bin/recovery.js verify "$RUNNER_TEMP/relay-inventory.json"
+          node tests/recover-job.mjs
+          if node bin/recovery.js verify "$RUNNER_TEMP/relay-inventory.json"; then
+            echo "Unexpected match after processing a job"
+            exit 1
+          else
+            test "$?" -eq 3
+          fi
       - name: Start production image on loopback with disposable credentials
         run: |
           docker build -t relay:check .

@@ -54,6 +54,13 @@ try {
   const jobs = await db.all('select revision from jobs where repo=$1', [id])
   assert.equal(jobs.length, 1)
   assert.equal(Number(jobs[0].revision), total)
+  // The disposable backup drill starts with a worker that disappeared
+  // while holding the latest queued revision.
+  await db.all(
+    `update jobs set owner=gen_random_uuid(),until_time=now()+interval '1 hour',
+    due=now()-interval '1 second' where repo=$1`,
+    [id],
+  )
   console.log('Verified one lease and one pending job.')
 } finally {
   await db.close()

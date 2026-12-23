@@ -348,7 +348,12 @@ export async function release(db, repo, id, owner = null) {
   await handoff(db, repo)
 }
 export async function snapshot(db, id, compact = false) {
-  const repo = await db.one('select * from repos where id=$1 and not disabled', [id])
+  const repo = await db.one(
+    `select r.*,g.retry_at as github_retry_at from repos r
+    left join github_limits g on g.installation=r.installation and g.retry_at>now()
+    where r.id=$1 and not disabled`,
+    [id],
+  )
   if (!repo) fail(404, 'Repository unavailable')
   // A dashboard snapshot can run on one transaction-bound PostgreSQL client.
   const agents = await db.all(
@@ -367,7 +372,14 @@ export async function snapshot(db, id, compact = false) {
       : 'select * from events where repo=$1 order by at desc,id desc limit 300',
     [id],
   )
-  const jobs = await db.all('select target,attempts,error,due,until_time from jobs where repo=$1', [id])
+  const jobs = await db.all(
+    `select target,attempts,error,due,until_time,
+      owner is not null and until_time>=now() as running,
+      owner is not null and until_time<now() as abandoned,
+      owner is null and due<now()-interval '2 minutes' as overdue
+      from jobs where repo=$1 order by due,target`,
+    [id],
+  )
   const series = await db.all(
     `select kind,floor(extract(epoch from (now()-at))/3600)::int as hour,count(*)::int as n from events where repo=$1 and at>now()-interval '24 hours' group by kind,hour`,
     [id],

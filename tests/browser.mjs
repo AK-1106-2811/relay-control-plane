@@ -235,6 +235,23 @@ try {
   assert.equal((await db.one("select mixed from repos where id='708'")).mixed, true)
   assert.equal((await db.one("select verifier from repos where id='708'")).verifier, 'core')
   await wait('Connect two agents to small-team/shop')
+  await db.all("insert into github_limits values ('77',now()+interval '2 minutes',1)")
+  await page.reload()
+  await click('View queue')
+  await page
+    .locator('dialog')
+    .getByText(/GitHub is limiting requests/)
+    .waitFor()
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 900 })
+    assert.ok(await page.locator('dialog').evaluate((d) => d.scrollWidth <= d.clientWidth))
+    if (process.env.SHOTS)
+      await page.screenshot({ path: process.env.SHOTS + '/delay-' + width + '.png' })
+  }
+  await click('Close')
+  await db.all("delete from github_limits where installation='77'")
+  await page.reload()
+  await wait('System online')
   await click('Add agent')
   await page.locator('dialog input').fill('Codex Blue')
   await click('Generate key')

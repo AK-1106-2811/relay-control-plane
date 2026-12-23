@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { recordReview } from './conflicts.js'
 import { log, hash, enqueue } from './db.js'
 import { appClient, pages } from './github.js'
+import { installationRequests } from './github-limits.js'
 import { preflight, fingerprint } from './verify.js'
 import { loadPatch, prepare, plan, review } from './review.js'
 import { coreVerdict, engine, humanVerdict, localReview, provider } from './core.js'
@@ -54,7 +55,10 @@ const finish = (call, id, status, detail) =>
 export async function claim(db) {
   return db.one(
     `update jobs j set owner=$1,until_time=now()+interval '150 seconds'
- from (select repo,target from jobs where due<=now() and (owner is null or until_time<now()) order by due for update skip locked limit 1) q
+ from (select repo,target from jobs pending where due<=now() and (owner is null or until_time<now())
+   and not exists (select 1 from repos r join github_limits g on g.installation=r.installation
+     where r.id=pending.repo and g.retry_at>now())
+   order by due for update skip locked limit 1) q
  where j.repo=q.repo and j.target=q.target returning j.*`,
     [randomUUID()],
   )
@@ -515,7 +519,8 @@ export async function runOne(db, client = appClient, model) {
     const repo = await db.one('select * from repos where id=$1 and not disabled', [job.repo])
     if (repo) {
       if (repo.verifier === 'model') repo.plan = await subscription(db, repo)
-      await (job.target === 'sync' ? sync : group)(db, job, repo, await client(repo), model)
+      const call = installationRequests(db, repo, await client(repo))
+      await (job.target === 'sync' ? sync : group)(db, job, repo, call, model)
     }
   } catch (e) {
     error = e
@@ -532,6 +537,7 @@ export async function maintain(db) {
     await t.all("delete from login_attempts where started < now()-interval '10 minutes'")
     await t.all("delete from session_revocations where revoked_at < now()-interval '1 day'")
     await t.all('delete from request_windows where expires<now()')
+    await t.all("delete from github_limits where retry_at<now()-interval '5 minutes'")
     await t.all(
       "delete from leases where expires<now()-interval '30 days' and not exists(select 1 from pulls p where p.repo=leases.repo and p.branch=leases.branch)",
     )

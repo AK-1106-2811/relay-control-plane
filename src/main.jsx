@@ -92,6 +92,27 @@ const ago = (t) => {
         ? Math.floor(m / 60) + 'h ago'
         : Math.floor(m / 1440) + 'd ago'
 }
+function reviewDelay(repo, jobs) {
+  if (repo.github_retry_at)
+    return (
+      'GitHub is limiting requests. Relay will retry queued checks automatically after ' +
+      new Date(repo.github_retry_at).toLocaleString() +
+      (repo.paused ? '.' : '. You can still reserve files.')
+    )
+  const failed = jobs.find((j) => j.error && !j.running)
+  if (failed)
+    return (
+      'Verification delayed. ' +
+      failed.error +
+      '. ' +
+      (new Date(failed.due) > new Date()
+        ? 'Next retry after ' + new Date(failed.due).toLocaleString() + '.'
+        : 'Waiting for a worker to retry.')
+    )
+  if (jobs.some((j) => j.abandoned || j.overdue))
+    return 'Review delayed. A check is waiting for a worker. If this continues, ask the service operator to check the queue.'
+  return ''
+}
 const remaining = (t) => {
   const m = Math.max(0, Math.ceil((new Date(t) - Date.now()) / 60000))
   return m > 60 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : m + 'm'
@@ -463,6 +484,7 @@ function Shell() {
       />
     )
   const { repo, pulls, agents, leases, events, jobs } = data
+  const delayed = reviewDelay(repo, jobs)
   const attention = pulls.filter(blocked)
   const popup = (type, item) => open({ type, item })
   const pr = (item) => popup('Pull request', item)
@@ -577,9 +599,9 @@ function Shell() {
             </div>
           )}
           {err && <div className="warn">{err}</div>}
-          {jobs.some((j) => j.error) && (
-            <div className="warn">
-              Verification delayed. {jobs.find((j) => j.error).error}. Retrying automatically.
+          {delayed && (
+            <div className="warn" role="status">
+              {delayed} <button onClick={() => popup('System status')}>View queue</button>
             </div>
           )}
           {repo.paused && (
@@ -592,10 +614,10 @@ function Shell() {
             <div className="actions">
               {page === 'Overview' && (
                 <button className="health" onClick={() => popup('System status')}>
-                  <span className="dot" />
+                  <span className={err || delayed ? 'dot delayed' : 'dot'} />
                   {err
                     ? 'Reconnecting'
-                    : jobs.some((j) => j.error)
+                    : delayed
                       ? 'Review delayed'
                       : user.practice
                         ? 'Practice mode'
@@ -1486,9 +1508,12 @@ function Content({ type, item }) {
               </span>
             </div>
           )}
+          {reviewDelay(repo, jobs) && <p className="warn">{reviewDelay(repo, jobs)}</p>}
           {jobs.map((j) => (
             <p key={j.target}>
-              {j.target} · {j.error || 'Queued'} · {j.attempts} retries
+              {j.target === 'sync' ? 'Repository review' : 'Merge queue ' + j.target.slice(0, 8)} ·{' '}
+              {j.running ? 'Running' : j.abandoned ? 'Worker timed out' : j.error || 'Queued'} ·{' '}
+              {j.attempts} failed attempts
             </p>
           ))}
           <p>

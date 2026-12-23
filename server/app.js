@@ -6,6 +6,7 @@ import { rateLimit } from 'express-rate-limit'
 import { RequestStore } from './rate.js'
 import { operations } from './operations.js'
 import { activity, exportActivity } from './activity.js'
+import { installationRequests } from './github-limits.js'
 import { z } from 'zod'
 import { resolve } from 'node:path'
 import { hash, fail, enqueue, lock, log } from './db.js'
@@ -325,10 +326,14 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     const r = await req.workspace((t) =>
       t.one('select * from repos where id=$1 and not disabled', [req.repo.id]),
     )
-    const call = await appClient(r)
+    const call = installationRequests(db, r, await appClient(r))
     try {
       res.json(await inspectBranch(call, r.branch, env.GH_APP_ID))
-    } catch {
+    } catch (e) {
+      if (e.limited) {
+        res.set('Retry-After', String(e.after))
+        fail(429, 'GitHub is limiting requests. Check System status for the retry time.')
+      }
       fail(409, 'Cannot inspect active rules. Check permissions and plan eligibility on GitHub.')
     }
   })

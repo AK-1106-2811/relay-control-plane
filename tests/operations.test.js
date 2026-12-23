@@ -73,6 +73,9 @@ test('readiness fails closed, liveness stays up and monitoring exposes aggregate
   const db = await connect()
   t.after(() => db.close())
   await db.all("insert into repos(id,name) values ('123','private/repository')")
+  await db.all(
+    "insert into github_limits(installation,retry_at) values('sensitive',now()+interval '1 minute')",
+  )
   await db.all("update repos set created=now()-interval '1 hour' where id='123'")
   await db.all(
     "insert into jobs(repo,target,attempts,error,due) values ('123','sync',2,'sensitive detail',now()-interval '100 seconds')",
@@ -105,6 +108,7 @@ test('readiness fails closed, liveness stays up and monitoring exposes aggregate
   assert.ok(r.headers.get('x-request-id'))
   const metrics = await r.text()
   assert.match(metrics, /relay_retrying_jobs 1\n/)
+  assert.match(metrics, /relay_github_limited_installations 1\n/)
   assert.match(metrics, /relay_stale_repositories 1\n/)
   assert.match(metrics, /relay_waiting_agents 0\n/)
   assert.doesNotMatch(metrics, /sensitive|repository|private|aaaaa/)

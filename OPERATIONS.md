@@ -38,7 +38,26 @@ Run `server/index.js` in live mode with the settings in the README. Remote [Post
 - Alert on a positive `relay_stale_repositories` for five minutes. It counts connected repositories without a successful sync for 45 minutes since their last success or initial connection. Check worker availability even if the queue looks empty. `relay_waiting_agents` counts unexpired waiting requests on active repositories. Check long waits against the current reservation and pause settings.
 - During shutdown the live service stops accepting work and waits for current handlers before closing PostgreSQL. Allow at least 30 seconds. The process exits after 25 seconds if necessary. A new worker can reclaim an unfinished job after its 150-second claim expires.
 
+## When GitHub limits requests
+
+Check **Overview → View queue**. A GitHub limit delays remote verification and branch-rule inspection for repositories on the same installation. Local reservations still work. Relay stores a shared retry time in PostgreSQL. New deliveries and manual rechecks update the queued work without moving that time earlier. Other installations can still run. Requests already sent may finish.
+
+Relay uses the later of GitHub's retry delay and an exhausted quota's reset time, with a small margin. With no usable deadline, a 429 or an explicit secondary limit starts a one-minute wait. Repeated throttles within five minutes of the deadline increase the wait up to one hour. Ordinary permission failures keep their own handling. See [GitHub's rate limit guidance](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit).
+
+Monitor `relay_github_limited_installations` alongside queue age. Check whether the limit clears at the displayed time and whether the pending review finishes. Repeated delays may require fewer concurrent workers or fewer simultaneous PRs. Do not keep pressing Recheck all. The timer cannot predict the end of an outage or guarantee when a review finishes.
+
 ## Restore and rollback
+
+### Compare a backup and a restore
+
+The read-only recovery command checks every table in Relay's schema, the optional managed registration, the event sequence position, column definitions, constraints and indexes. Run the command from the same Relay revision on both sides, before any migration. It scans the full database and sorts row fingerprints. Allow space for PostgreSQL temporary files. Use an isolated snapshot or a quiet maintenance window with writes and workers stopped so the inventory and backup describe the same data.
+
+1. Provide `RELAY_RECOVERY_DB` through the operator's secret settings. Use a read-only connection with access to all Relay tables and the event sequence. Select the correct schema. Remote connections require `sslmode=verify-full`. The command does not use the running service's `DATABASE_URL`.
+2. On the source run `node bin/recovery.js record /protected/relay-inventory.json`. Choose a new private path for each backup. The file contains table counts and aggregate fingerprints. Protect it separately from the dump. Do not commit it or attach it to tickets.
+3. Restore the corresponding dump into an empty database as described below. Point `RELAY_RECOVERY_DB` at that isolated copy. Before starting Relay run `node bin/recovery.js verify /protected/relay-inventory.json`. Exit code 0 means the inventory matches. Code 3 identifies a mismatch. Codes 1 and 2 mean the comparison could not be completed. Keep traffic disabled on any failure. Check the selected snapshot, schema, PostgreSQL version and permissions before retrying.
+4. A match cannot establish that the source backup was trustworthy, that external registration keys still work or that access has stayed unchanged. Roles, grants, external services and changes after backup need separate checks. Reconcile access before reopening. The automated drill processes only synthetic work, checks the old worker cannot discard it and verifies that changed data no longer matches.
+
+### Protect and restore the database
 
 1. Before an upgrade, take a managed snapshot or a [custom format backup](https://www.postgresql.org/docs/current/app-pgdump.html) using `pg_dump -Fc -f relay.dump` with a protected database profile. Encrypt backups, restrict access, store them away from the service and record the commit and time. Keep registration encryption keys separately.
 2. Restore to an empty isolated database using `pg_restore --exit-on-error --no-owner --no-privileges --dbname=relay_restore relay.dump`. Keep external traffic disabled. Verify counts, the latest job revisions, policies and tenant boundaries. CI repeats a disposable restore using synthetic work. Record restore time and data loss in an actual recovery exercise.

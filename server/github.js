@@ -2,6 +2,7 @@ import { createPrivateKey, createHmac, timingSafeEqual, randomUUID } from 'node:
 import { SignJWT } from 'jose'
 import { enqueue, fail, log } from './db.js'
 import { handoff } from './leases.js'
+import { githubDelay } from './github-limits.js'
 const env = process.env
 export function signature(raw, sig, secret) {
   const expected = Buffer.from('sha256=' + createHmac('sha256', secret).update(raw).digest('hex'))
@@ -22,10 +23,7 @@ export async function github(token, path, method = 'GET', body) {
     signal: AbortSignal.timeout(20000),
   })
   if (!res.ok) {
-    const reset = Number(res.headers.get('x-ratelimit-reset'))
-    const after =
-      Number(res.headers.get('retry-after')) ||
-      (res.headers.get('x-ratelimit-remaining') === '0' ? reset - Date.now() / 1000 : 0)
+    const after = await githubDelay(res)
     throw Object.assign(new Error('GitHub HTTP ' + res.status), { http: res.status, after })
   }
   return res.status === 204 ? null : res.json()

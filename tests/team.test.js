@@ -214,6 +214,22 @@ const confirm = '/reviews/2/confirm',
 const correction = 'Cover the empty cart case and check rounding.'
 const review = (p) => ({ note: 'Checked both totals and tests', digest: p.detail.digest })
 
+test('manual branch checks respect GitHub waits without locking unrelated local work', async (t) => {
+  const { db, base, author, kim } = await setup(t)
+  await db.all("insert into github_limits values('7',now()+interval '2 minutes',1)")
+  const res = await fetch(base + '/api/repos/5/protection', { headers: { cookie: 'sid=sam' } })
+  assert.equal(res.status, 429)
+  assert.ok(Number(res.headers.get('retry-after')) > 100)
+  assert.match((await res.json()).error, /GitHub is limiting/)
+  const data = await author()
+  assert.ok(data.repo.github_retry_at)
+  assert.equal((await kim()).repo.github_retry_at, undefined)
+  const gold = data.agents.find((a) => a.name === 'Gold')
+  assert.ok((await author('/leases', { agent: gold.id, issue: 555, paths: ['separate.js'] })).lease)
+  await author('/sync', {})
+  assert.equal((await author()).repo.github_retry_at, data.repo.github_retry_at)
+})
+
 test('activity search and export keep all matching pages stable and private across new inserts', async (t) => {
   const { db, author, kim } = await setup(t)
   await db.all("insert into repos(id,name) values('6','other/team')")

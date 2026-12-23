@@ -45,6 +45,10 @@ CREATE TABLE IF NOT EXISTS jobs (
  due timestamptz default now(), owner uuid, until_time timestamptz, attempts int default 0,
  error text, primary key(repo,target)
 );
+-- The GitHub App allowance is shared by repositories on one installation.
+CREATE TABLE IF NOT EXISTS github_limits (
+ installation text PRIMARY KEY, retry_at timestamptz NOT NULL, failures int NOT NULL DEFAULT 1
+);
 CREATE INDEX IF NOT EXISTS due_jobs ON jobs(due);
 CREATE TABLE IF NOT EXISTS reviews (
  repo text references repos on delete cascade, digest text, result jsonb, at timestamptz default now(), primary key(repo,digest)

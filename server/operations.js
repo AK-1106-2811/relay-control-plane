@@ -9,6 +9,7 @@ async function gauges(db) {
     count(*) filter (where owner is not null and until_time<now()) as abandoned_jobs,
     coalesce(max(greatest(0,extract(epoch from now()-due))) filter
       (where owner is null or until_time<now()),0)::bigint as oldest_due_seconds,
+    (select count(*) from github_limits where retry_at>now()) as github_limited_installations,
     (select count(*) from repos where not disabled and id<>'demo' and
       coalesce(synced,created)<now()-interval '45 minutes') as stale_repositories,
     (select count(*) from waitlist w join repos r on r.id=w.repo

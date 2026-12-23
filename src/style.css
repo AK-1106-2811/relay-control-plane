@@ -425,6 +425,10 @@ main {
   background: #15bb82;
   box-shadow: 0 0 0 4px #e4f8f0;
 }
+.dot.delayed {
+  background: #ca6807;
+  box-shadow: 0 0 0 4px #fff3dc;
+}
 .panel {
   background: #fff;
   border: 1px solid #e3e6ee;
