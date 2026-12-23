@@ -10,6 +10,60 @@ import { addAgent } from '../server/leases.js'
 import { hash } from '../server/db.js'
 import { connect } from './database.js'
 
+test('only the configured staging host serves the exact Google file during and after a hold', async (t) => {
+  const name = 'google0123456789abcdef.html'
+  const env = {
+    MODE: 'staging',
+    ORIGIN: 'https://fixture.example.org',
+    DATABASE_URL: 'postgresql://localhost/test',
+    RELAY_STAGING_GOOGLE_FILE: name,
+  }
+  validateStaging(env)
+  for (const bad of ['../' + name, name + '?a', name + '<script>', 'index.html', name + '\n'])
+    assert.throws(
+      () => validateStaging({ ...env, RELAY_STAGING_GOOGLE_FILE: bad }),
+      /Invalid RELAY_STAGING_GOOGLE_FILE/,
+    )
+  for (const options of [
+    { RELAY_STAGING_HOLD: 'true' },
+    { RELAY_STAGING_HOLD: 'false' },
+    { RELAY_STAGING_GOOGLE_FILE: '' },
+    { MODE: 'demo' },
+  ]) {
+    const app = express()
+    stagingAccess(app, { ...env, ...options })
+    const server = app.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    t.after(() => server.close())
+    const get = (path, host = 'fixture.example.org') =>
+      new Promise((resolve, reject) => {
+        request(
+          'http://127.0.0.1:' + server.address().port + '/' + path,
+          { headers: { Host: host, 'X-Forwarded-Host': 'fixture.example.org' } },
+          (res) => {
+            let body = ''
+            res.setEncoding('utf8')
+            res.on('data', (part) => (body += part))
+            res.on('error', reject)
+            res.on('end', () => resolve({ body, status: res.statusCode, headers: res.headers }))
+          },
+        ).on('error', reject)
+      })
+    const result = await get(name)
+    if (options.RELAY_STAGING_HOLD) {
+      assert.equal(result.status, 200)
+      assert.equal(result.body, 'google-site-verification: ' + name)
+      assert.equal(result.headers['set-cookie'], undefined)
+      assert.equal(result.headers['cache-control'], 'no-store')
+      assert.equal(result.headers.location, undefined)
+      assert.equal((await get(name, 'alias.example.org')).status, 404)
+      assert.equal((await get(name + '/')).status, 404)
+      assert.equal((await get(name.toUpperCase())).status, 404)
+      assert.notEqual((await get('googleaaaaaaaaaaaaaaaa.html')).status, 200)
+    } else assert.equal(result.status, 404)
+  }
+})
+
 test('a staging hold closes browser and setup routes without stopping agents or signed deliveries', async (t) => {
   const db = await connect()
   t.after(() => db.close())

@@ -110,8 +110,17 @@ function startJobs(db, repo, branch) {
     while (running) await new Promise((resolve) => setTimeout(resolve, 100))
   }
 }
+function verificationFile(env) {
+  const name = env.RELAY_STAGING_GOOGLE_FILE
+  if (!name || env.MODE !== 'staging' || env.PRACTICE_BRANCH) return null
+  if (!/^google[a-f0-9]{16}\.html$/.test(name))
+    throw Error('Invalid RELAY_STAGING_GOOGLE_FILE. Use the Google verification filename only.')
+  return name
+}
+
 export function validateStaging(env) {
   validateRuntime(env)
+  verificationFile(env)
   if (env.RELAY_STAGING_HOLD !== undefined && !['true', 'false'].includes(env.RELAY_STAGING_HOLD))
     throw Error('RELAY_STAGING_HOLD must be true or false')
   if (
@@ -135,6 +144,20 @@ export function validateStaging(env) {
 // Keep the agent protocol and signed deliveries working during a browser incident.
 // Install before setup and session routes, including on a fresh instance.
 export function stagingAccess(root, env) {
+  // Serve only the operator-selected proof, even during the browser hold.
+  // No user-controlled HTML, filesystem path or forwarded hostname is used.
+  const file = verificationFile(env)
+  if (file) {
+    const host = new URL(env.ORIGIN).host
+    root.get('/' + file, (req, res) => {
+      res.set('Cache-Control', 'no-store')
+      if (req.path !== '/' + file || req.get('host')?.toLowerCase() !== host) return res.sendStatus(404)
+      res
+        .set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'")
+        .type('html')
+        .send('google-site-verification: ' + file)
+    })
+  }
   root.all(['/login-lab.html', '/login-lab.js'], (_req, res) =>
     res
       .set('Cache-Control', 'no-store')

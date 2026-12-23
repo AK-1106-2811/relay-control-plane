@@ -30,6 +30,8 @@ If the service owner already has access, open the Security Issues report directl
 2. Set `RELAY_GOOGLE_SITE_VERIFICATION` on that service only, using just the public `content` value (16–128 letters, digits, underscores or hyphens). Leave it empty by default. Do not commit the value. Use an approved deployment that includes this setting.
 3. After GitHub App setup, the signed-out homepage includes the tag for the configured host. The proxy must preserve the original Host header. Demo and classroom pages are excluded. Choose **Verify** in Search Console. Keep the tag while ownership is needed because Google can recheck it. When retiring access, remove that owner's verification methods and confirm the owner list in Search Console.
 
+For the isolated staging service, Google's HTML file option also works during the browser hold. Check the downloaded file contains exactly `google-site-verification: ` followed by its filename. Set `RELAY_STAGING_GOOGLE_FILE` on the intended staging service to that filename only (google, 16 lowercase hexadecimal characters and .html). Keep the hold enabled and deploy. Check that the exact path on the canonical host returns the original text with no redirect. Select **Verify** under **HTML file** in Search Console. Retain the file setting while the owner needs access. Leave it empty by default and never commit the owner's proof.
+
 Verification gives access to diagnostics. It does not clear a browser warning. Continue to keep sign-in on hold until the warning is resolved.
 
 ## Upgrading agent keys
