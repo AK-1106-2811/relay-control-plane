@@ -32,6 +32,7 @@ test('live settings require verified remote TLS, valid credentials and safe nume
     { DATABASE_URL: 'postgres://localhost/db?host=remote.test' },
     { DATABASE_URL: env.DATABASE_URL + '&sslmode=disable' },
     { METRICS_TOKEN: 'bad' },
+    { RELAY_STAGING_REVIEWER_ID: '21' },
     { GH_PRIVATE_KEY: 'wrong' },
     { ORIGIN: env.ORIGIN + '/' },
     { WORKERS: '0' },
@@ -61,6 +62,16 @@ test('site ownership is opt-in, operator-only and excluded from the classroom an
 test('the staging registration is private and refuses classroom, AI and paid settings', () => {
   const env = { MODE: 'staging', DATABASE_URL: 'postgresql://db.test/relay?sslmode=verify-full' }
   validateStaging(env)
+  const invite = { ...env, RELAY_OWNER_ID: '42', RELAY_REPO_ID: '8', RELAY_STAGING_REVIEWER_ID: '21' }
+  validateStaging(invite)
+  for (const bad of [
+    { RELAY_OWNER_ID: '' },
+    { RELAY_REPO_ID: '' },
+    { RELAY_STAGING_REVIEWER_ID: '42' },
+    { RELAY_STAGING_REVIEWER_ID: '21,22' },
+    { RELAY_REPO_ID: '0' },
+  ])
+    assert.throws(() => validateStaging({ ...invite, ...bad }), /Staging review needs/)
   for (const invalid of [{ WORKERS: '0' }, { DB_POOL: '0' }, { METRICS_TOKEN: 'weak' }])
     assert.throws(() => validateStaging({ ...env, ...invalid }))
   for (const key of [

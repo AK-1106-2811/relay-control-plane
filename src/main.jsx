@@ -200,7 +200,10 @@ function Button({ children, primary, ...props }) {
 const signInMessages = new Map([
   ['expired', 'This sign-in link expired or was already used. Start again from this tab.'],
   ['cancelled', 'You cancelled GitHub sign-in. You can try again when you’re ready.'],
-  ['restricted', 'This workspace is private. Sign in with the GitHub account that owns the workspace.'],
+  [
+    'restricted',
+    'This workspace is private. Use an authorized GitHub account with access to the repository.',
+  ],
   ['unavailable', 'Relay could not finish signing you in. Wait a moment and try again.'],
 ])
 function SessionControls({ user }) {
@@ -276,7 +279,13 @@ function Login({ user, error }) {
     <div className="entry">
       <section className="panel">
         <Logo />
-        <h1>{user ? 'Connect a repository' : 'Keep coding agents in sync'}</h1>
+        <h1>
+          {user?.stagingReviewer
+            ? 'Review access pending'
+            : user
+              ? 'Connect a repository'
+              : 'Keep coding agents in sync'}
+        </h1>
         {error && (
           <div role="alert" className="warn">
             {error}
@@ -285,9 +294,11 @@ function Login({ user, error }) {
         <p>
           {!user
             ? 'Reserve files, catch duplicate fixes and check each pull request against its issue.'
-            : user.practice
-              ? 'Install the app on your training repository, then refresh GitHub access. The Git lesson verifier runs without an external model.'
-              : 'Choose a GitHub repository you administer. Each repository has its own agents, reservations and review policy.'}
+            : user.stagingReviewer
+              ? 'Ask the owner to turn on team access. Then refresh GitHub access to open your review inbox.'
+              : user.practice
+                ? 'Install the app on your training repository, then refresh GitHub access. The Git lesson verifier runs without an external model.'
+                : 'Choose a GitHub repository you administer. Each repository has its own agents, reservations and review policy.'}
         </p>
         {!!user?.repos.length && (
           <>
@@ -323,7 +334,7 @@ function Login({ user, error }) {
           </>
         )}
         <Subscriptions api={api} user={user} />
-        {user && (
+        {user?.install && (
           <a className="btn" href={user.install}>
             Install the GitHub App <ExternalLink />
           </a>

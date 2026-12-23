@@ -139,7 +139,8 @@ function TeamSettings({ repo, mutate, busy, setToast }) {
       </label>
       <p>
         Teammates can see reports and review someone else’s pull request. Only administrators manage
-        settings and agent keys.
+        settings and agent keys. After you turn on team access, reviewers must sign in again to open this
+        repository.
       </p>
       <label className="check">
         <input

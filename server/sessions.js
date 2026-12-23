@@ -65,10 +65,10 @@ export function signInRoutes(app, db, demo, origin, cookie) {
           }
         }
         if (req.cookies.sid) await t.all('delete from sessions where id=$1', [hash(req.cookies.sid)])
-        await t.all("insert into sessions values($1,$2,clock_timestamp()+interval '15 minutes')", [
-          hash(sid),
-          JSON.stringify(user),
-        ])
+        await t.all(
+          "insert into sessions(id,profile,expires,login_started) values($1,$2,clock_timestamp()+interval '15 minutes',$3)",
+          [hash(sid), JSON.stringify(user), attempt.started],
+        )
         return true
       })
       if (!issued) return back('expired')

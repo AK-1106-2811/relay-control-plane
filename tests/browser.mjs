@@ -217,6 +217,32 @@ try {
     '/auth/github',
   )
   const repo = { id: '708', installation: '77', name: 'small-team/shop', branch: 'main' }
+  const invited = await browser.newPage({ viewport: { width: 320, height: 800 } })
+  await invited.route(origin + '/api/me', (route) =>
+    route.fulfill({
+      json: {
+        login: 'kim',
+        userId: '7',
+        stagingReviewer: true,
+        repos: [],
+        connected: [],
+        install: null,
+        billing: null,
+      },
+    }),
+  )
+  await invited.goto(origin)
+  await invited.getByRole('heading', { name: 'Review access pending' }).waitFor()
+  assert.equal(await invited.getByRole('link', { name: 'Install the GitHub App' }).count(), 0)
+  assert.equal(await invited.getByRole('button', { name: 'Connect repository' }).count(), 0)
+  assert.equal(
+    await invited.getByRole('link', { name: 'Refresh GitHub access' }).getAttribute('href'),
+    '/auth/github',
+  )
+  assert.equal(await invited.evaluate(() => document.documentElement.scrollWidth), 320)
+  if (process.env.SHOTS)
+    await invited.screenshot({ path: process.env.SHOTS + '/invite-320.png', fullPage: true })
+  await invited.close()
   await db.all("insert into sessions values($1,$2,now()+interval '15 minutes')", [
     hash('browser'),
     JSON.stringify({ login: 'sam', userId: '2', repos: [repo] }),
@@ -412,7 +438,7 @@ try {
   await click('Sign out everywhere')
   await click('Cancel')
   await click('Close')
-  await db.all("insert into sessions values($1,$2,now()+interval '15 minutes')", [
+  await db.all("insert into sessions values($1,$2,now()+interval '15 minutes',clock_timestamp())", [
     hash('writer'),
     JSON.stringify({ login: 'kim', userId: '7', repos: [{ ...repo, role: 'reviewer' }] }),
   ])

@@ -6,6 +6,16 @@ Use a separate GitHub App, database and web service. Never copy customer data or
 
 Visit `/setup`, register a private [GitHub App](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest) as the configured owner and install it only on an isolated test repository. Sign in and select local checks. Verify reservation, rejection, review, release, retry, removal and reinstallation. Only the owner can sign in here. Use a separately approved multi-user environment for team acceptance tests. [Render free instances](https://render.com/docs/free) can sleep and share a monthly pool of hours. A sleeping service can delay webhooks. Do not rely on it for production enforcement.
 
+### Optional two-person test on staging
+
+Staging defaults to the owner alone. Keep it that way during incident review. The following steps require a cleared site and explicit approval for the second tester. The repository should contain only synthetic examples.
+
+1. Confirm the numeric GitHub owner ID and repository ID against the isolated installation. Set `RELAY_OWNER_ID` and `RELAY_REPO_ID` to these values. Check which GitHub permissions the tester already has. Granting write access on GitHub is a separate decision.
+2. On staging only, set `RELAY_STAGING_REVIEWER_ID` to one distinct numeric GitHub user ID. Use the approved person's ID, not a name. Deploy the tested revision. An invitation does not grant GitHub access. Relay still requires write access on the selected repository. Even a second administrator gets only the review inbox.
+3. The owner chooses local checks under **Settings**, enables **Team access** and requires a different reviewer. Have the tester use a separate browser profile and sign in after access is enabled. If the tester signed in earlier, choose **Refresh GitHub access**. Check that another account is refused and the tester has no installation, key or policy controls.
+4. On a practice pull request, check that the owner cannot approve their own change. Have the tester request a correction, then check that the new commit needs a new decision. Inspect the result for that commit on GitHub. Close without merging.
+5. Turn team access off and verify that the tester loses the inbox on the next request. Remove the reviewer setting and redeploy. Recheck the old session and confirm owner access remains. Review separate GitHub permissions with the owner. Changing settings during a rolling deploy takes full effect once old instances stop serving.
+
 ### Pausing the staging website
 
 For a browser warning, stop sign-in and preserve the deployment and warning details. On the **isolated staging service only**, set `RELAY_STAGING_HOLD=true` and deploy the tested revision. Confirm the expected commit, successful health check and startup line `Relay staging ready with browser access paused` in the hosting dashboard. Do not click through browser warnings to test a deployment.
@@ -43,6 +53,8 @@ Test with a disposable agent. Reserve files, replace the key and confirm the old
 Restoring an old backup can restore a previously replaced key. Keep agent traffic closed until you reconcile replacements, revocations and repository removals since the backup. Replace any keys whose history you cannot verify. See [the agent guide](AGENTS-GUIDE.md#temporary-agents-and-key-replacement).
 
 ## Upgrading team reviews
+
+The upgrade adds nullable timestamps for the start of GitHub sign-in and the latest team access grant. Existing enabled repositories continue with their current policy. Each transition from disabled to enabled requires reviewers to start a fresh GitHub sign-in, including anyone in the middle of signing in. The check applies only to that repository. Upgrade all API instances together before relying on this behavior. Older servers ignore both timestamps.
 
 Back up the database and deploy the same revision to all workers before enabling independent review. Run **Recheck all** for each connected project. Earlier versions recorded a reviewer's login without a GitHub account ID. Relay requests another review for those ordinary branches and forks, even if their commits have not changed. Confirm a different reviewer can submit a new decision. Existing reserved work keeps its previous review policy unless an administrator opts in.
 

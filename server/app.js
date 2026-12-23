@@ -24,7 +24,7 @@ import {
   cancelWait,
   handoff,
 } from './leases.js'
-import { signature, revokeSessions, register, ingest, appClient } from './github.js'
+import { signature, revokeSessions, register, ingest, appClient, isStagingReviewer } from './github.js'
 import { template, inspectBranch } from './protection.js'
 import { attest, engine, provider, setVerifier, withdrawRequest } from './core.js'
 import { billingClient, accounts, checkout, billingWebhook, portal, refreshBilling } from './billing.js'
@@ -115,15 +115,36 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
           '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Relay practice</title><main style="font:1rem/1.6 system-ui;max-width:32rem;margin:10vh auto;padding:16px"><h1>Relay practice</h1><p>Sign in to Relay, then open the login exercise from Conflicts.</p><a href="/">Return to Relay</a></main></html>',
         )
     if (!profile) fail(401, 'Sign in to continue')
+    // Recheck the configured invitation for sessions that survive a redeploy.
+    if (
+      !demo &&
+      (profile.stagingReviewer ||
+        (env.MODE === 'staging' && env.RELAY_OWNER_ID && profile.userId !== env.RELAY_OWNER_ID))
+    ) {
+      if (
+        !profile.stagingReviewer ||
+        !isStagingReviewer(profile.userId) ||
+        profile.repos.length !== 1 ||
+        profile.repos[0].id !== env.RELAY_REPO_ID ||
+        profile.repos[0].role !== 'reviewer'
+      )
+        fail(403, 'Review access changed. Sign in again.')
+      if (req.path !== '/me' && req.path !== '/logout' && !req.path.startsWith('/repos/'))
+        fail(403, 'Reviewers can only use the review inbox.')
+    }
     req.user = profile
     next()
   }
   app.use('/api', requireSession)
+  // Compare in PostgreSQL to retain sub-millisecond ordering. A sign-in begun
+  // before a fresh access grant must not expose a review inbox after the grant.
+  const reviewAccess = `team_reviews and (review_enabled_at is null or
+    review_enabled_at < (select login_started from sessions where id=$2))`
   app.get('/api/me', async (req, res) => {
     const ids = req.user.repos.map((r) => r.id)
     const active = await db.all(
-      'select id,team_reviews,installation from repos where id=any($1::text[]) and not disabled',
-      [ids],
+      `select id,${reviewAccess} as team_reviews,installation from repos where id=any($1::text[]) and not disabled`,
+      [ids, req.sessionId],
     )
     const repos = req.user.repos.filter(
       (r) =>
@@ -144,7 +165,10 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
           ? { limit: periodLimit(), live: liveMode(), accounts: await accounts(db, req.user) }
           : null,
       provider: demo || req.user.practice ? null : provider(),
-      install: demo ? null : 'https://github.com/apps/' + env.GH_APP_SLUG + '/installations/new',
+      install:
+        demo || req.user.stagingReviewer
+          ? null
+          : 'https://github.com/apps/' + env.GH_APP_SLUG + '/installations/new',
     })
   })
   app.get('/api/adapter', (req, res) => res.download(resolve('bin/relay.js'), 'relay.js'))
@@ -181,8 +205,8 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
         if (!demo) {
           const mode = readOnly || req.method === 'GET' ? 'share' : 'update'
           const row = await t.one(
-            `select installation,team_reviews from repos where id=$1 and not disabled for ${mode}`,
-            [req.repo.id],
+            `select installation,${reviewAccess} as team_reviews from repos where id=$1 and not disabled for ${mode}`,
+            [req.repo.id, req.sessionId],
           )
           if (
             !row ||
@@ -287,11 +311,12 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
       const repo = await lock(t, id)
       const requireIndependent = independent ?? repo.independent_review
       if (repo.team_reviews === enabled && repo.independent_review === requireIndependent) return
-      await t.all('update repos set team_reviews=$2,independent_review=$3 where id=$1', [
-        id,
-        enabled,
-        requireIndependent,
-      ])
+      await t.all(
+        `update repos set team_reviews=$2,independent_review=$3,
+        review_enabled_at=case when $2 and not team_reviews then clock_timestamp() else review_enabled_at end
+        where id=$1`,
+        [id, enabled, requireIndependent],
+      )
       await t.all('delete from attestations where repo=$1', [id])
       await log(
         t,

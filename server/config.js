@@ -54,6 +54,7 @@ export function validateSettings(env) {
     return { demo }
   }
   if (env.MODE !== 'live') throw Error('Unknown MODE')
+  if (env.RELAY_STAGING_REVIEWER_ID) throw Error('The staging reviewer is only supported in staging')
   for (const key of [
     'DATABASE_URL',
     'ORIGIN',

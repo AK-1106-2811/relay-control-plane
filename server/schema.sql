@@ -79,6 +79,7 @@ CREATE INDEX IF NOT EXISTS expired_windows ON request_windows(expires);
 CREATE TABLE IF NOT EXISTS sessions (
  id text primary key, profile jsonb, expires timestamptz not null
 );
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS login_started timestamptz;
 CREATE INDEX IF NOT EXISTS sessions_by_user ON sessions ((profile->>'userId'));
 CREATE TABLE IF NOT EXISTS login_attempts (
  id text primary key, proof text not null, started timestamptz not null default clock_timestamp()
@@ -108,6 +109,7 @@ CREATE TABLE IF NOT EXISTS strikes (
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS verifier text CHECK(verifier IN ('core','model'));
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS provider_id text;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS team_reviews boolean not null default false;
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS review_enabled_at timestamptz;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS independent_review boolean not null default false;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS mixed boolean not null default false;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS disconnected_at timestamptz;

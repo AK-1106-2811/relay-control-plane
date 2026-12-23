@@ -121,6 +121,14 @@ function verificationFile(env) {
 export function validateStaging(env) {
   validateRuntime(env)
   verificationFile(env)
+  if (env.RELAY_STAGING_REVIEWER_ID) {
+    const ids = [env.RELAY_OWNER_ID, env.RELAY_REPO_ID, env.RELAY_STAGING_REVIEWER_ID]
+    if (
+      ids.some((id) => !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) ||
+      env.RELAY_STAGING_REVIEWER_ID === env.RELAY_OWNER_ID
+    )
+      throw Error('Staging review needs one repository ID and distinct owner and reviewer IDs')
+  }
   if (env.RELAY_STAGING_HOLD !== undefined && !['true', 'false'].includes(env.RELAY_STAGING_HOLD))
     throw Error('RELAY_STAGING_HOLD must be true or false')
   if (

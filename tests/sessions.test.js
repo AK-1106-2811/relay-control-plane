@@ -15,6 +15,8 @@ async function fixture(t) {
     GH_WEBHOOK_SECRET: 'fixture-hook',
     RELAY_OWNER_ID: '',
     RELAY_REPO_ID: '',
+    MODE: 'live',
+    RELAY_STAGING_REVIEWER_ID: '',
     PRACTICE_BRANCH: '',
   })
   const server = application(db, false, undefined, null).listen(0, '127.0.0.1')
@@ -151,6 +153,77 @@ test('GitHub login binds the browser proof to a single attempt and rotates the o
   )
   for (const secret of [next.verifier, 'fixture-token', 'fixture-secret', next.state])
     assert.ok(!JSON.stringify(stored).includes(secret))
+})
+
+test('a new team grant requires a later GitHub login, even for pending callbacks, only in that repo', async (t) => {
+  const { db, read, start, login } = await fixture(t)
+  await db.all(`insert into repos(id,name,installation,team_reviews) values
+    ('8','org/a','40',false),('9','org/b','40',true)`)
+  const old = await login()
+  const pending = await start()
+  const list = async (cookie) => (await (await read('/api/me', cookie)).json()).repos.map((r) => r.id)
+  assert.deepEqual(await list(old), ['8', '9'])
+  await db.all("update repos set review_enabled_at=clock_timestamp() where id='9'")
+  const response = await pending.finish()
+  const stale = response.headers
+    .getSetCookie()
+    .find((h) => h.startsWith('sid='))
+    .split(';')[0]
+  for (const cookie of [old, stale]) {
+    assert.deepEqual(await list(cookie), ['8'])
+    assert.equal((await read('/api/repos/9', cookie)).status, 403)
+    assert.equal((await read('/api/repos/8', cookie)).status, 200)
+  }
+  const current = await login()
+  assert.deepEqual(await list(current), ['8', '9'])
+  assert.equal((await read('/api/repos/9', current)).status, 200)
+})
+
+test('the optional staging invitation limits a second user to one review inbox and rechecks removal', async (t) => {
+  const { db, read, start, login, fake } = await fixture(t)
+  Object.assign(process.env, { MODE: 'staging', RELAY_OWNER_ID: '42', RELAY_REPO_ID: '8' })
+  const denied = async () =>
+    assert.equal((await (await start()).finish()).headers.get('location'), '/?signin=restricted')
+  await denied()
+  process.env.RELAY_STAGING_REVIEWER_ID = '21'
+  process.env.RELAY_REPO_ID = '10'
+  await denied()
+  process.env.RELAY_REPO_ID = '8'
+  await db.all("insert into repos(id,name,installation) values('8','org/a','40'),('9','org/b','40')")
+  const cookie = await login()
+  const profile = async (sid) => (await read('/api/me', sid)).json()
+  const pending = await profile(cookie)
+  assert.deepEqual(pending.repos, [])
+  assert.equal(pending.install, null)
+  assert.equal(pending.stagingReviewer, true)
+  await db.all('update repos set team_reviews=true,review_enabled_at=clock_timestamp()')
+  assert.equal((await read('/api/repos/8', cookie)).status, 403)
+  const reviewer = await login()
+  assert.deepEqual(
+    (await profile(reviewer)).repos.map((r) => [r.id, r.role]),
+    [['8', 'reviewer']],
+  )
+  assert.equal((await (await read('/api/repos/8', reviewer)).json()).reviewOnly, true)
+  assert.equal((await read('/api/repos/9', reviewer)).status, 403)
+  assert.equal((await read('/api/adapter', reviewer)).status, 403)
+  const edit = await read('/api/repos/8/team', reviewer, {
+    method: 'POST',
+    headers: { origin: process.env.ORIGIN, 'content-type': 'application/json' },
+    body: '{"enabled":false}',
+  })
+  assert.equal(edit.status, 403)
+  fake.admin.id = 42
+  const owner = await login()
+  assert.deepEqual(
+    (await profile(owner)).repos.map((r) => [r.id, r.role]),
+    [['8', 'admin']],
+  )
+  fake.admin.id = 57
+  await denied()
+  process.env.RELAY_STAGING_REVIEWER_ID = ''
+  assert.equal((await read('/api/me', reviewer)).status, 403)
+  assert.equal((await read('/api/repos/8', reviewer)).status, 403)
+  assert.equal((await read('/api/repos/8', owner)).status, 200)
 })
 
 test('failed, cancelled, restricted and expired sign-ins return fixed messages without a session', async (t) => {

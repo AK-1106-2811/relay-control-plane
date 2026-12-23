@@ -24,7 +24,7 @@ async function setup(t, verifier = 'core') {
   const repo = { id: '5', name: 'team/shop', installation: '7', branch: 'main' }
   const base = 'http://127.0.0.1:' + server.address().port
   const user = async (login, userId, role = 'admin') => {
-    await db.all("insert into sessions values($1,$2,now()+interval '15 minutes')", [
+    await db.all("insert into sessions values($1,$2,now()+interval '15 minutes',clock_timestamp())", [
       hash(login),
       JSON.stringify({ repos: [{ ...repo, role }], login, userId }),
     ])
@@ -44,12 +44,12 @@ async function setup(t, verifier = 'core') {
     }
   }
   const author = await user('sam', '1'),
-    kim = await user('kim', '2', 'reviewer'),
-    pat = await user('pat', '3', 'reviewer'),
     admin = await user('dev', '4')
   await author('/connect', { verifier, providerId: provider().id })
   assert.equal((await author()).repo.independent_review, false)
   await author('/team', { enabled: true, independent: true })
+  const kim = await user('kim', '2', 'reviewer')
+  const pat = await user('pat', '3', 'reviewer')
   const agent = await addAgent(db, '5', { name: 'Blue' })
   const gold = await addAgent(db, '5', { name: 'Gold' })
   const status = async (key = agent.key) =>
@@ -485,6 +485,11 @@ test('a request survives a policy change and an old form cannot clear a newer re
   await author('/team', { enabled: true, independent: true })
   const fresh = await run()
   assert.equal(fresh.status, 'Needs review')
+  await kim(confirm, review(original), 403)
+  await pat('', undefined, 403)
+  await db.all('update sessions set login_started=clock_timestamp() where id=any($1::text[])', [
+    [hash('kim'), hash('pat')],
+  ])
   await kim(confirm, review(original), 409)
   await pat(request, { ...review(fresh), note: 'Verify the second discount separately.' })
   const latest = await run()

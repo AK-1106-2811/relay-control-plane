@@ -100,6 +100,17 @@ export function repositoryRole(r, userId) {
   if (r.permissions?.admin === true || r.owner?.id === userId) return 'admin'
   return r.permissions?.push === true ? 'reviewer' : null
 }
+export function isStagingReviewer(userId) {
+  return (
+    env.MODE === 'staging' &&
+    !env.PRACTICE_BRANCH &&
+    !!env.RELAY_OWNER_ID &&
+    !!env.RELAY_REPO_ID &&
+    !!env.RELAY_STAGING_REVIEWER_ID &&
+    userId === env.RELAY_STAGING_REVIEWER_ID &&
+    userId !== env.RELAY_OWNER_ID
+  )
+}
 export async function signIn(code, verifier) {
   const res = await fetch('https://github.com/login/oauth/access_token', {
     method: 'POST',
@@ -120,8 +131,9 @@ export async function signIn(code, verifier) {
   const { login, id: userId } = await get('/user')
   if (!Number.isSafeInteger(userId) || userId < 1 || typeof login !== 'string' || !login)
     fail(401, 'Invalid GitHub profile')
-  if (env.RELAY_OWNER_ID && String(userId) !== env.RELAY_OWNER_ID)
-    fail(403, 'Only the configured GitHub owner may access this pilot')
+  const invited = isStagingReviewer(String(userId))
+  if (env.RELAY_OWNER_ID && String(userId) !== env.RELAY_OWNER_ID && !invited)
+    fail(403, 'This GitHub account is not invited')
   const repos = []
   for (const installation of await pages(get, '/user/installations', 'installations')) {
     if (installation.suspended_at) continue
@@ -132,9 +144,9 @@ export async function signIn(code, verifier) {
     )) {
       if (env.RELAY_REPO_ID && String(r.id) !== env.RELAY_REPO_ID) continue
       const role = repositoryRole(r, userId)
-      if (role && (role === 'admin' || !env.RELAY_OWNER_ID))
+      if (role && (role === 'admin' || !env.RELAY_OWNER_ID || invited))
         repos.push({
-          role,
+          role: invited ? 'reviewer' : role,
           id: String(r.id),
           name: r.full_name,
           branch: r.default_branch,
@@ -142,7 +154,8 @@ export async function signIn(code, verifier) {
         })
     }
   }
-  return { login, userId: String(userId), repos }
+  if (invited && repos.length !== 1) fail(403, 'Reviewer access unavailable')
+  return { login, userId: String(userId), repos, ...(invited && { stagingReviewer: true }) }
 }
 // Serialize session creation and revocation for one GitHub identity across replicas.
 export async function lockIdentity(db, userId) {
