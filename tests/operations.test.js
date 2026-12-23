@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { generateKeyPairSync } from 'node:crypto'
 import { once } from 'node:events'
 import { connect } from './database.js'
-import { validateSettings } from '../server/config.js'
+import { ownershipTag, validateSettings } from '../server/config.js'
 import { application } from '../server/app.js'
 import { drain } from '../server/operations.js'
 import { manifest, validateStaging } from '../server/managed.js'
@@ -41,6 +41,23 @@ test('live settings require verified remote TLS, valid credentials and safe nume
   ])
     assert.throws(() => validateSettings({ ...env, ...invalid }))
 })
+test('site ownership is opt-in, operator-only and excluded from the classroom and demo', () => {
+  const value = 'test-owner_123456789'
+  const env = { MODE: 'staging', RELAY_GOOGLE_SITE_VERIFICATION: value }
+  const expected = `<meta name="google-site-verification" content="${value}">`
+  assert.equal(ownershipTag(env), expected)
+  assert.equal(ownershipTag({ ...env, MODE: 'live' }), expected)
+  assert.equal(ownershipTag({ MODE: 'live' }), '')
+  assert.equal(ownershipTag({ ...env, MODE: 'demo' }), '')
+  assert.equal(ownershipTag({ ...env, PRACTICE_BRANCH: 'relay-lab/lesson' }), '')
+  for (const invalid of ['short', 'q'.repeat(129), expected, value + '" onload="bad', value + '\n']) {
+    assert.throws(
+      () => validateStaging({ ...env, RELAY_GOOGLE_SITE_VERIFICATION: invalid }),
+      (err) => err.message.includes('RELAY_GOOGLE_SITE_VERIFICATION') && !err.message.includes(invalid),
+    )
+  }
+})
+
 test('the staging registration is private and refuses classroom, AI and paid settings', () => {
   const env = { MODE: 'staging', DATABASE_URL: 'postgresql://db.test/relay?sslmode=verify-full' }
   validateStaging(env)
@@ -109,9 +126,28 @@ test('readiness fails closed, liveness stays up and monitoring exposes aggregate
   const metrics = await r.text()
   assert.match(metrics, /relay_retrying_jobs 1\n/)
   assert.match(metrics, /relay_github_limited_installations 1\n/)
+  assert.match(metrics, /relay_github_waiting_jobs 0\n/)
+  assert.ok(Number(metrics.match(/relay_oldest_due_seconds (\d+)/)[1]) >= 100)
   assert.match(metrics, /relay_stale_repositories 1\n/)
   assert.match(metrics, /relay_waiting_agents 0\n/)
   assert.doesNotMatch(metrics, /sensitive|repository|private|aaaaa/)
+  await db.all("update repos set installation='sensitive' where id='123'")
+  const readMetrics = async () => (await get('/metrics', 'Bearer ' + secret)).text()
+  const waiting = await readMetrics()
+  assert.match(waiting, /relay_github_waiting_jobs 1\n/)
+  assert.match(waiting, /relay_oldest_due_seconds 0\n/)
+  await db.all("insert into repos(id,name,installation) values ('124','other/repository','other')")
+  await db.all(`insert into jobs(repo,target,due,owner,until_time) values
+    ('124','sync',now()-interval '500 seconds',null,null),
+    ('123','running',now()-interval '1 hour',gen_random_uuid(),now()+interval '1 hour')`)
+  const mixed = await readMetrics()
+  assert.match(mixed, /relay_github_waiting_jobs 1\n/)
+  assert.match(mixed, /relay_running_jobs 1\n/)
+  assert.ok(Number(mixed.match(/relay_oldest_due_seconds (\d+)/)[1]) >= 500)
+  await db.all("update github_limits set retry_at=now()-interval '1 minute'")
+  const resumed = await readMetrics()
+  assert.match(resumed, /relay_github_waiting_jobs 0\n/)
+  assert.match(resumed, /relay_github_limited_installations 0\n/)
   offline = true
   const failed = await get('/healthz')
   assert.equal(failed.status, 503)

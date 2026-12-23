@@ -27,7 +27,16 @@ export function validateDatabase(value) {
   }
 }
 
+export function ownershipTag(env) {
+  const value = env.RELAY_GOOGLE_SITE_VERIFICATION
+  if (!value || env.PRACTICE_BRANCH || !['staging', 'live'].includes(env.MODE)) return ''
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(value))
+    throw Error('Invalid RELAY_GOOGLE_SITE_VERIFICATION. Use only the public content value.')
+  return `<meta name="google-site-verification" content="${value}">`
+}
+
 export function validateRuntime(env) {
+  ownershipTag(env)
   integer(env, 'WORKERS', 1, 10)
   integer(env, 'DB_POOL', 1, 1000)
   integer(env, 'MAX_CONTEXT_BYTES', 1, 2147483647)

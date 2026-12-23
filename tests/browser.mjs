@@ -23,6 +23,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message))
   await page.goto('http://127.0.0.1:' + server.address().port)
   await page.waitForSelector('.map')
+  assert.equal(await page.locator('meta[name="google-site-verification"]').count(), 0)
   const lab = await browser.newPage()
   const demoLab = await lab.goto(new URL('/login-lab.html', page.url()).href)
   assert.equal(demoLab.status(), 200)
@@ -178,7 +179,25 @@ try {
     DAILY_MODEL_CALLS: '100',
   })
   // The fixture cannot contact Stripe. Exercise the same paid-plan UI a hosted admin sees.
+  const owner = 'dummy-owner_123456789'
+  Object.assign(process.env, { MODE: 'live', RELAY_GOOGLE_SITE_VERIFICATION: owner })
   live.on('request', application(db, false, undefined, {}))
+  for (const path of ['/', '/index.html?google-site-verification=untrusted']) {
+    const home = await page.request.get(origin + path)
+    assert.equal(home.status(), 200)
+    assert.match(home.headers()['cache-control'], /no-store/)
+    assert.ok(home.headers()['content-security-policy'])
+    assert.equal(home.headers()['set-cookie'], undefined)
+    const html = await home.text()
+    assert.equal(html.split(owner).length, 2)
+    assert.ok(html.split('</head>')[0].includes(owner))
+    assert.ok(!html.includes('untrusted'))
+  }
+  const alias = await page.request.get(origin + '/', {
+    headers: { Host: 'alias.example.org', 'X-Forwarded-Host': new URL(origin).host },
+  })
+  assert.equal(alias.status(), 200)
+  assert.ok(!(await alias.text()).includes(owner))
   for (const path of ['/login-lab.html', '/login-lab.js']) {
     const denied = await page.request.get(origin + path)
     assert.equal(denied.status(), 401)
@@ -187,6 +206,10 @@ try {
   }
   assert.equal((await page.request.get(origin + '/missing-page')).status(), 404)
   await page.goto(origin + '/?signin=cancelled')
+  assert.equal(
+    await page.locator('head meta[name="google-site-verification"]').getAttribute('content'),
+    owner,
+  )
   await page.getByRole('alert').filter({ hasText: 'You cancelled GitHub sign-in' }).waitFor()
   assert.equal(page.url(), origin + '/')
   assert.equal(

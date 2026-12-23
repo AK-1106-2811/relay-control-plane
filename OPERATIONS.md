@@ -14,6 +14,16 @@ Use a test account on a trusted host. Check the GitHub App callback against the 
 2. With a disposable user, revoke personal authorization in GitHub. Check delivery of `github_app_authorization` with action `revoked`. Confirm the user loses access on the next request and the installation remains connected. A failed delivery delays this protection. Check webhook failures and redeliver the event. Sessions expire after 15 minutes.
 3. If the browser reports a dangerous site, stop sign-in and return to safety. Preserve the origin, path and time without query parameters. Check the deployed commit, service owner and redirect configuration. Review [Google Search Console security findings](https://support.google.com/webmasters/answer/9044101) for the verified property. Address any reported issues and follow Google's review process. Resume only after the warning clears. Passing application tests alone cannot establish browser safety.
 
+### Checking ownership of a hosted address
+
+If the service owner already has access, open the Security Issues report directly. Otherwise the owner can use Google's [HTML tag method](https://support.google.com/webmasters/answer/9008080?hl=en) for a URL-prefix property. This can work on an address where the team cannot change DNS.
+
+1. Confirm the exact HTTPS origin and intended Google account. Add only that URL prefix. Select **HTML tag**. Treat publication as granting ownership. Never accept a tag from a visitor, support ticket or repository contributor.
+2. Set `RELAY_GOOGLE_SITE_VERIFICATION` on that service only, using just the public `content` value (16–128 letters, digits, underscores or hyphens). Leave it empty by default. Do not commit the value. Use an approved deployment that includes this setting.
+3. After GitHub App setup, the signed-out homepage includes the tag for the configured host. The proxy must preserve the original Host header. Demo and classroom pages are excluded. Choose **Verify** in Search Console. Keep the tag while ownership is needed because Google can recheck it. When retiring access, remove that owner's verification methods and confirm the owner list in Search Console.
+
+Verification gives access to diagnostics. It does not clear a browser warning. Continue to keep sign-in on hold until the warning is resolved.
+
 ## Upgrading agent keys
 
 The schema adds a nullable expiry and a key version. Existing keys start at version one with no deadline. Upgrade all API servers and workers before creating temporary keys. Older processes ignore deadlines. Before rolling back to an older version, stop agent traffic and revoke temporary agents with the current version. Check the active agent list before reopening access.
@@ -44,7 +54,7 @@ Check **Overview → View queue**. A GitHub limit delays remote verification and
 
 Relay uses the later of GitHub's retry delay and an exhausted quota's reset time, with a small margin. With no usable deadline, a 429 or an explicit secondary limit starts a one-minute wait. Repeated throttles within five minutes of the deadline increase the wait up to one hour. Ordinary permission failures keep their own handling. See [GitHub's rate limit guidance](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit).
 
-Monitor `relay_github_limited_installations` alongside queue age. Check whether the limit clears at the displayed time and whether the pending review finishes. Repeated delays may require fewer concurrent workers or fewer simultaneous PRs. Do not keep pressing Recheck all. The timer cannot predict the end of an outage or guarantee when a review finishes.
+Monitor `relay_github_limited_installations` alongside `relay_github_waiting_jobs`. The second counts pending jobs on those installations, excluding work already running. `relay_oldest_due_seconds` omits these jobs during the wait and counts from their original due time once the limit lifts. This keeps a planned delay separate from a stalled worker. Check whether the limit clears at the displayed time and whether the pending review finishes. Repeated delays may require fewer concurrent workers or fewer simultaneous PRs. Do not keep pressing Recheck all. The timer cannot predict the end of an outage or guarantee when a review finishes.
 
 ## Restore and rollback
 

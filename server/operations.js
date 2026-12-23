@@ -7,8 +7,9 @@ async function gauges(db) {
     count(*) filter (where attempts>0) as retrying_jobs,
     count(*) filter (where owner is not null and until_time>=now()) as running_jobs,
     count(*) filter (where owner is not null and until_time<now()) as abandoned_jobs,
+    count(*) filter (where limited and (owner is null or until_time<now())) as github_waiting_jobs,
     coalesce(max(greatest(0,extract(epoch from now()-due))) filter
-      (where owner is null or until_time<now()),0)::bigint as oldest_due_seconds,
+      (where not limited and (owner is null or until_time<now())),0)::bigint as oldest_due_seconds,
     (select count(*) from github_limits where retry_at>now()) as github_limited_installations,
     (select count(*) from repos where not disabled and id<>'demo' and
       coalesce(synced,created)<now()-interval '45 minutes') as stale_repositories,
@@ -16,7 +17,11 @@ async function gauges(db) {
       where not r.disabled and w.expires>now()) as waiting_agents,
     (select count(*) from subscriptions where state='active' and
       (checked is null or checked<now()-interval '2 hours')) as stale_subscriptions
-    from jobs`)
+    from (
+      select j.*,g.retry_at is not null as limited from jobs j
+      join repos r on r.id=j.repo
+      left join github_limits g on g.installation=r.installation and g.retry_at>now()
+    ) queue`)
 }
 
 export function operations(app, db, secret) {

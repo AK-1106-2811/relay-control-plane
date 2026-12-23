@@ -9,6 +9,8 @@ import { activity, exportActivity } from './activity.js'
 import { installationRequests } from './github-limits.js'
 import { z } from 'zod'
 import { resolve } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { ownershipTag } from './config.js'
 import { hash, fail, enqueue, lock, log } from './db.js'
 import { signInRoutes } from './sessions.js'
 import {
@@ -465,7 +467,16 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
   }
   app.use('/assets', express.static(resolve('dist/assets'), { index: false, redirect: false }))
   app.get('/icon.svg', (req, res) => res.sendFile(resolve('dist/icon.svg')))
-  app.get(['/', '/index.html'], (req, res) => res.sendFile(resolve('dist/index.html')))
+  const home = resolve('dist/index.html')
+  const tag = !demo && ownershipTag(env)
+  const host = tag && new URL(origin).host
+  const verifiedPage = tag && readFileSync(home, 'utf8').replace('</head>', tag + '</head>')
+  if (tag && !verifiedPage.includes(tag)) throw Error('Missing homepage head for site verification')
+  app.get(['/', '/index.html'], (req, res) => {
+    if (tag && req.get('host')?.toLowerCase() === host)
+      return res.set('Cache-Control', 'no-store').type('html').send(verifiedPage)
+    res.sendFile(home)
+  })
   app.use((req, res) => res.status(404).type('text').send('Page not found.'))
   app.use((err, req, res, next) => {
     if (err instanceof z.ZodError)
