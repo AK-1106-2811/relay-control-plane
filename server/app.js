@@ -138,6 +138,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
       repos,
       connected,
       demo,
+      practiceAvailable: demo || env.MODE !== 'staging',
       billing:
         stripe && !req.user.practice
           ? { limit: periodLimit(), live: liveMode(), accounts: await accounts(db, req.user) }

@@ -9,7 +9,7 @@ import { application } from './app.js'
 import { appClient, ingest } from './github.js'
 import { runOne, maintain, workers } from './worker.js'
 import { drain, onShutdown } from './operations.js'
-import { validateDatabase, validateRuntime } from './config.js'
+import { ownershipTag, validateDatabase, validateRuntime } from './config.js'
 import { lessonReview } from './lesson.js'
 import { queueTimer } from './leases.js'
 import { pathToFileURL } from 'node:url'
@@ -112,6 +112,8 @@ function startJobs(db, repo, branch) {
 }
 export function validateStaging(env) {
   validateRuntime(env)
+  if (env.RELAY_STAGING_HOLD !== undefined && !['true', 'false'].includes(env.RELAY_STAGING_HOLD))
+    throw Error('RELAY_STAGING_HOLD must be true or false')
   if (
     env.MODE !== 'staging' ||
     env.PRACTICE_BRANCH ||
@@ -128,6 +130,44 @@ export function validateStaging(env) {
   )
     throw Error('Staging requires isolated local checks with payments disabled')
   validateDatabase(env.DATABASE_URL)
+}
+
+// Keep the agent protocol and signed deliveries working during a browser incident.
+// Install before setup and session routes, including on a fresh instance.
+export function stagingAccess(root, env) {
+  root.all(['/login-lab.html', '/login-lab.js'], (_req, res) =>
+    res
+      .set('Cache-Control', 'no-store')
+      .status(410)
+      .type('text')
+      .send('Exercise unavailable on staging.'),
+  )
+  if (env.RELAY_STAGING_HOLD !== 'true') return
+  const host = new URL(env.ORIGIN).host
+  const tag = ownershipTag(env)
+  root.use((req, res, next) => {
+    if (
+      ['/livez', '/readyz', '/healthz', '/metrics'].includes(req.path) ||
+      req.path.startsWith('/v1/') ||
+      (req.method === 'POST' && req.path === '/webhooks/github')
+    )
+      return next()
+    res.set({
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy':
+        "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    })
+    if (['GET', 'HEAD'].includes(req.method) && ['/', '/index.html'].includes(req.path)) {
+      const verification = req.get('host')?.toLowerCase() === host ? tag : ''
+      return res.type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relay staging · Access paused</title>${verification}</head>
+<body><main><h1>Relay staging</h1><p>Browser access is paused while we investigate a security warning.</p>
+<p>Keep this site closed until the owner confirms the warning has cleared.</p></main></body></html>`)
+    }
+    res.status(503).type('text').send('Browser access is paused on Relay staging.')
+  })
 }
 export async function serve({ staging = false } = {}) {
   if (existsSync('/etc/secrets/relay.env')) process.loadEnvFile('/etc/secrets/relay.env')
@@ -159,6 +199,7 @@ export async function serve({ staging = false } = {}) {
       },
     }),
   )
+  if (staging) stagingAccess(root, env)
   root.use(cookieParser())
   root.get('/livez', (_req, res) => res.json({ ok: true }))
   let inner, stop
@@ -270,7 +311,13 @@ export async function serve({ staging = false } = {}) {
     res.status(500).send('Setup failed. Check the service log.')
   })
   const service = root.listen(Number(env.PORT || 4310), '0.0.0.0', () =>
-    console.log(staging ? 'Relay staging ready' : 'Relay pilot ready'),
+    console.log(
+      staging
+        ? env.RELAY_STAGING_HOLD === 'true'
+          ? 'Relay staging ready with browser access paused'
+          : 'Relay staging ready'
+        : 'Relay pilot ready',
+    ),
   )
   const shutdown = drain(service, [() => stop?.()], db)
   onShutdown(shutdown, () => {

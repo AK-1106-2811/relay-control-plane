@@ -6,6 +6,14 @@ Use a separate GitHub App, database and web service. Never copy customer data or
 
 Visit `/setup`, register a private [GitHub App](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest) as the configured owner and install it only on an isolated test repository. Sign in and select local checks. Verify reservation, rejection, review, release, retry, removal and reinstallation. Only the owner can sign in here. Use a separately approved multi-user environment for team acceptance tests. [Render free instances](https://render.com/docs/free) can sleep and share a monthly pool of hours. A sleeping service can delay webhooks. Do not rely on it for production enforcement.
 
+### Pausing the staging website
+
+For a browser warning, stop sign-in and preserve the deployment and warning details. On the **isolated staging service only**, set `RELAY_STAGING_HOLD=true` and deploy the tested revision. Confirm the expected commit, successful health check and startup line `Relay staging ready with browser access paused` in the hosting dashboard. Do not click through browser warnings to test a deployment.
+
+The homepage shows a static notice without scripts, links or forms. A configured ownership tag remains visible on the canonical host. Browser sessions, registration, OAuth, dashboard APIs and bundled assets are unavailable. The staging exercise returns 410 even after reopening. The classroom pilot and demo are separate. Existing signed GitHub deliveries, the agent API, health checks and private metrics retain their usual controls. This switch does not revoke keys or stop workers. If compromise is suspected, contain the affected systems and investigate credentials separately.
+
+Keep the hold through investigation and Google's review. Inspect the exact reported URLs, linked assets, registration settings and redirects against trusted source. Check for unrecognized deployments or account changes. Keep the owner informed. Check the [public report](https://transparencyreport.google.com/safe-browsing/search) again after clearance. Only then set `RELAY_STAGING_HOLD=false` on staging, redeploy the reviewed version and check normal sign-in from a fresh session. If a warning returns, stop and restore the hold. Do not roll back to a version that ignores the switch.
+
 ## Sign-in checks
 
 Use a test account on a trusted host. Check the GitHub App callback against the exact HTTPS origin and `/auth/callback`. Exclude OAuth query strings, cookies and authorization headers from proxy logs and error reports. Do not paste a callback URL into a ticket. A deployment switching to PKCE requires anyone halfway through sign-in to restart it.

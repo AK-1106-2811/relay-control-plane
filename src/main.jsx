@@ -1891,16 +1891,18 @@ function Conflicts() {
   }
   return (
     <div className="stack conflicts">
-      <a className="panel listitem" href="/login-lab.html" target="_blank" rel="noopener">
-        <Workflow />
-        <div>
-          <b>Try a login conflict</b>
-          <small>
-            Test two working proposals together in a practice app. Your repository stays untouched.
-          </small>
-        </div>
-        <ExternalLink size={17} />
-      </a>
+      {user.practiceAvailable && (
+        <a className="panel listitem" href="/login-lab.html" target="_blank" rel="noopener">
+          <Workflow />
+          <div>
+            <b>Try a login conflict</b>
+            <small>
+              Test two working proposals together in a practice app. Your repository stays untouched.
+            </small>
+          </div>
+          <ExternalLink size={17} />
+        </a>
+      )}
       <section className="panel">
         <div className="panelHead">
           <h2>Competing fixes</h2>
