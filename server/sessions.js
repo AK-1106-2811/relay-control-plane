@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { enqueue, hash, token } from './db.js'
-import { lockIdentity, register, signIn } from './github.js'
+import { checkLoginGrants, lockIdentity, register, signIn } from './github.js'
 
 const proofCookie = '__Host-relay-login'
 const randomValue = /^[A-Za-z0-9_-]{43}$/
@@ -64,6 +64,9 @@ export function signInRoutes(app, db, demo, origin, cookie) {
             await enqueue(t, r.id)
           }
         }
+        // Registration in the single-repo lesson already holds the exclusive
+        // installation lock. Throwing here also rolls back that registration.
+        await checkLoginGrants(t, user.repos, attempt.started)
         if (req.cookies.sid) await t.all('delete from sessions where id=$1', [hash(req.cookies.sid)])
         await t.all(
           "insert into sessions(id,profile,expires,login_started) values($1,$2,clock_timestamp()+interval '15 minutes',$3)",

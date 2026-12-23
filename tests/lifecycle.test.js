@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { connect, enqueue, hash } from './database.js'
-import { register, ingest } from '../server/github.js'
+import { checkLoginGrants, register, ingest } from '../server/github.js'
 import { addAgent, reserve, snapshot } from '../server/leases.js'
 import { runOne } from '../server/worker.js'
 
@@ -24,6 +24,34 @@ async function setup(t) {
   await enqueue(db, repo.id)
   return { db, blue, lease }
 }
+
+test('concurrent sign-ins cannot outlive a removal and unrelated grants remain usable', async (t) => {
+  const { db } = await setup(t)
+  const { started } = await db.one('select clock_timestamp()::text as started')
+  const other = { ...repo, id: '73' }
+  const another = { ...repo, installation: '8' }
+  const issue = (id, repos) =>
+    db.tx(async (tx) => {
+      await checkLoginGrants(tx, repos, started)
+      await tx.all("insert into sessions values($1,$2,now()+interval '15 minutes',$3)", [
+        id,
+        JSON.stringify({ repos }),
+        started,
+      ])
+    })
+  const results = await Promise.allSettled([
+    issue('before', [repo, other]),
+    issue('unrelated', [other, another]),
+    remove(db),
+    issue('after', [another, repo]),
+  ])
+  assert.equal(results[2].value, 'installation')
+  assert.equal(results[1].status, 'fulfilled')
+  for (const r of [results[0], results[3]])
+    if (r.status === 'rejected') assert.equal(r.reason.status, 401)
+  assert.deepEqual(await db.all('select id from sessions'), [{ id: 'unrelated' }])
+  await assert.rejects(issue('late', [repo]), { status: 401 })
+})
 
 test('selected removal invalidates sessions, leases, waiters and reviews, then reconnects cleanly', async (t) => {
   const { db, blue } = await setup(t)

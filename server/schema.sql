@@ -88,6 +88,11 @@ CREATE INDEX IF NOT EXISTS login_attempts_by_time ON login_attempts(started);
 CREATE TABLE IF NOT EXISTS session_revocations (
  user_id text primary key, revoked_at timestamptz not null
 );
+-- An empty repo covers an entire GitHub installation, including unconnected repos.
+CREATE TABLE IF NOT EXISTS installation_revocations (
+ installation text not null, repo text not null, revoked_at timestamptz not null,
+ primary key(installation,repo)
+);
 
 CREATE TABLE IF NOT EXISTS rules (
  id uuid primary key, repo text references repos on delete cascade,

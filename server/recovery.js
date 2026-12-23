@@ -20,6 +20,7 @@ export const recoveryTables = [
   'sessions',
   'login_attempts',
   'session_revocations',
+  'installation_revocations',
   'rules',
   'holds',
   'strikes',

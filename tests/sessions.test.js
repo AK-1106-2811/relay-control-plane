@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import { application } from '../server/app.js'
 import { connect, hash } from './database.js'
 import { maintain } from '../server/worker.js'
+import { register } from '../server/github.js'
 
 async function fixture(t) {
   const db = await connect()
@@ -50,6 +51,7 @@ async function fixture(t) {
     if (path.pathname === '/user') return Response.json(admin)
     if (path.pathname === '/user/installations') return Response.json({ installations: [{ id: 40 }] })
     assert.equal(path.pathname, '/user/installations/40/repositories')
+    if (fake.duringList) await fake.duringList()
     return Response.json({
       repositories: [
         { id: 8, full_name: 'org/a', default_branch: 'main', permissions: { admin: true } },
@@ -94,14 +96,16 @@ async function fixture(t) {
       assert.ok(cookie.includes(flag))
     return cookie.split(';')[0]
   }
-  async function revoke(delivery = randomUUID(), signed = true) {
-    const body = JSON.stringify({ action: 'revoked', sender: { id: 21 } })
+  const revoke = (delivery, signed) =>
+    webhook('github_app_authorization', { action: 'revoked', sender: { id: 21 } }, delivery, signed)
+  async function webhook(event, payload, delivery = randomUUID(), signed = true) {
+    const body = JSON.stringify(payload)
     return read('/webhooks/github', '', {
       method: 'POST',
       body,
       headers: {
         'content-type': 'application/json',
-        'x-github-event': 'github_app_authorization',
+        'x-github-event': event,
         'x-github-delivery': delivery,
         'x-hub-signature-256':
           'sha256=' +
@@ -117,8 +121,77 @@ async function fixture(t) {
       headers: { origin: process.env.ORIGIN, 'content-type': 'application/json' },
       body: JSON.stringify(body),
     })
-  return { db, read, start, login, calls, fake, logout, revoke }
+  return { db, read, start, login, calls, fake, logout, revoke, webhook }
 }
+
+test('repository removal during sign-in rejects stale permissions even before the first connection', async (t) => {
+  const { db, read, start, login, fake, webhook } = await fixture(t)
+  const event = (id) => ({
+    action: 'removed',
+    installation: { id: 40 },
+    repositories_removed: [{ id }],
+  })
+  const delivery = randomUUID()
+  const prior = await login()
+  fake.duringList = async () => {
+    assert.equal((await webhook('installation_repositories', event(8), delivery)).status, 202)
+  }
+  const response = await (await start()).finish()
+  assert.equal(response.headers.get('location'), '/?signin=expired')
+  assert.equal((await read('/api/me', prior)).status, 401)
+  assert.deepEqual(await db.all('select id from sessions'), [])
+  // GitHub lists the repository again after a fresh grant. Replays and changes
+  // to unrelated repositories on the same installation must not block it.
+  const current = await login()
+  fake.duringList = async () => {
+    await webhook('installation_repositories', event(11))
+  }
+  await login()
+  assert.equal((await read('/api/me', current)).status, 200)
+})
+
+test('suspension, uninstall and replacement stop old callbacks without touching the new installation', async (t) => {
+  const { db, start, fake, webhook } = await fixture(t)
+  const repo = { id: '8', installation: '40', name: 'org/a', branch: 'main' }
+  for (const action of ['suspend', 'deleted']) {
+    fake.duringList = async () => {
+      await webhook('installation', { action, installation: { id: 40 } })
+    }
+    assert.equal((await (await start()).finish()).headers.get('location'), '/?signin=expired')
+  }
+  await register(db, repo)
+  fake.duringList = () => register(db, { ...repo, installation: '41' })
+  assert.equal((await (await start()).finish()).headers.get('location'), '/?signin=expired')
+  assert.equal((await db.one("select installation from repos where id='8'")).installation, '41')
+  assert.deepEqual(await db.all('select id from sessions'), [])
+})
+
+test('a stale lesson login rolls back automatic registration and its queued work', async (t) => {
+  const { db, start, webhook, fake, login } = await fixture(t)
+  Object.assign(process.env, {
+    RELAY_OWNER_ID: '21',
+    RELAY_REPO_ID: '8',
+    PRACTICE_BRANCH: 'relay-lab/lesson',
+  })
+  fake.duringList = async () => {
+    await webhook('installation_repositories', {
+      installation: { id: 40 },
+      action: 'removed',
+      repositories_removed: [{ id: 8 }, { id: 8 }, { id: 12 }],
+    })
+  }
+  assert.equal((await (await start()).finish()).headers.get('location'), '/?signin=expired')
+  for (const table of ['repos', 'jobs', 'sessions'])
+    assert.deepEqual(await db.all(`select * from ${table}`), [])
+  delete fake.duringList
+  await login()
+  assert.deepEqual(await db.all('select repo from jobs'), [{ repo: '8' }])
+  await db.all(
+    "update installation_revocations set revoked_at=now()-interval '25 hours' where repo='12'",
+  )
+  await maintain(db)
+  assert.deepEqual(await db.all('select repo from installation_revocations'), [{ repo: '8' }])
+})
 
 test('GitHub login binds the browser proof to a single attempt and rotates the old session', async (t) => {
   const { read, start, login, calls, db } = await fixture(t)

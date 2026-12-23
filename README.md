@@ -103,6 +103,8 @@ The private key can contain real newlines or escaped `\n` sequences. Install the
 
 Use **Sign out** for this browser. **Sign out everywhere** also ends other Relay sessions and pending sign-ins for your GitHub identity. These controls are available during repository setup, in the administrator account menu and in the team review inbox. Relay also handles the signed [GitHub App authorization revocation event](https://docs.github.com/en/webhooks/webhook-events-and-payloads#github_app_authorization). Personal sign-out leaves other members, agent keys, installations and subscriptions alone. To stop a particular agent, revoke its key under **Agents**.
 
+When Relay processes a GitHub removal or suspension, it ends sessions containing the affected access. If a sign-in already in progress still lists a removed repository, Relay asks the user to start again. This also applies when a new installation replaces the old one. See [removal during sign-in](OPERATIONS.md#repository-removal-during-sign-in) for deployment and testing details.
+
 ### 3. Connect workers
 
 Use **Agents → Add agent** once per independent worker. Supply the key through a secret manager. Follow [AGENTS-GUIDE.md](AGENTS-GUIDE.md) for the CLI, MCP and HTTP contract. Keep agents on isolated branches or separate worktrees. For a real pre-write stop, have the runner require a successful reservation and check status before editing. The API cannot prevent a program that ignores it from writing local files.

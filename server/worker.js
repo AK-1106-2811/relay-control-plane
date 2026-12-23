@@ -536,6 +536,7 @@ export async function maintain(db) {
     await t.all('delete from sessions where expires<now()')
     await t.all("delete from login_attempts where started < now()-interval '10 minutes'")
     await t.all("delete from session_revocations where revoked_at < now()-interval '1 day'")
+    await t.all("delete from installation_revocations where revoked_at < now()-interval '1 day'")
     await t.all('delete from request_windows where expires<now()')
     await t.all("delete from github_limits where retry_at<now()-interval '5 minutes'")
     await t.all(

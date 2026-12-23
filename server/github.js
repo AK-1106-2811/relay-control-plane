@@ -170,10 +170,42 @@ export async function revokeSessions(db, userId) {
   )
   await db.all("delete from sessions where profile->>'userId'=$1", [userId])
 }
-async function invalidateSessions(db, installation, id = null) {
-  await db.all("delete from sessions where profile->'repos' @> $1::jsonb", [
-    JSON.stringify([id ? { installation, id } : { installation }]),
-  ])
+// Order by lock key across installations. Shared sign-ins can run together.
+// Registration and removal take exclusive locks before locking repositories.
+async function lockInstallations(db, ids, shared = false) {
+  const lock = shared ? 'pg_advisory_xact_lock_shared' : 'pg_advisory_xact_lock'
+  await db.all(
+    `select ${lock}(731248, k) from
+      (select distinct hashtext(id) as k from unnest($1::text[]) as i(id) order by k) ordered`,
+    [ids],
+  )
+}
+export async function checkLoginGrants(db, repos, started) {
+  if (!repos.length) return
+  await lockInstallations(db, [...new Set(repos.map((r) => r.installation))], true)
+  // Use a separate statement so we see removals committed while waiting.
+  const revoked = await db.one(
+    `select 1 from jsonb_to_recordset($1::jsonb) as r(installation text,id text)
+     join installation_revocations v on v.installation=r.installation and v.repo in ('',r.id)
+     where v.revoked_at >= $2::timestamptz limit 1`,
+    [JSON.stringify(repos.map(({ installation, id }) => ({ installation, id }))), started],
+  )
+  if (revoked) fail(401, 'GitHub access changed. Sign in again.')
+}
+async function invalidateSessions(db, installation, ids = null) {
+  if (!installation) return
+  await db.all(
+    `insert into installation_revocations(installation,repo,revoked_at)
+      select $1,id,clock_timestamp() from unnest($2::text[]) as removed(id)
+      on conflict(installation,repo) do update set revoked_at=excluded.revoked_at`,
+    [installation, ids ?? ['']],
+  )
+  await db.all(
+    `delete from sessions where exists (
+       select 1 from jsonb_to_recordset(profile->'repos') as r(installation text,id text)
+       where r.installation=$1 and ($2::text[] is null or r.id=any($2)))`,
+    [installation, ids],
+  )
 }
 
 async function disconnect(db, repo) {
@@ -226,17 +258,23 @@ async function disconnect(db, repo) {
 
 export async function register(db, r, session) {
   if (db.tx) return db.tx((t) => register(t, r, session))
+  const prior = await db.one('select installation from repos where id=$1', [r.id])
+  const ids = [r.installation, prior?.installation].filter(Boolean)
+  await lockInstallations(db, ids)
   const args = [r.id, r.name, r.branch, r.installation]
   await db.all(
     'insert into repos(id,name,branch,installation) values($1,$2,$3,$4) on conflict(id) do nothing',
     args,
   )
   const current = await db.one('select * from repos where id=$1 for update', [r.id])
+  if (current.installation && !ids.includes(current.installation))
+    fail(409, 'Installation changed. Sign in again.')
   if (session && !(await db.one('select 1 from sessions where id=$1 and expires>now()', [session])))
     fail(401, 'Your GitHub access changed. Sign in again.')
   if (current.disabled || current.installation !== r.installation) {
     // A new installation can arrive before GitHub delivers the old uninstall.
-    if (current.installation !== r.installation) await invalidateSessions(db, current.installation, r.id)
+    if (current.installation !== r.installation)
+      await invalidateSessions(db, current.installation, [r.id])
     if (!current.disconnected_at) await disconnect(db, current)
     await db.all(
       `update repos set ttl=60,paused=false,model_limit=null,created=now(),synced=null,
@@ -267,16 +305,16 @@ export async function ingest(db, event, delivery, p) {
   const installation = String(p.installation?.id)
   if (!/^\d+$/.test(installation)) return 'ignored'
   if (event === 'installation' || event === 'installation_repositories') {
-    const removed = p.repositories_removed?.map((r) => String(r.id)) || []
+    const removed = [...new Set(p.repositories_removed?.map((r) => String(r.id)))]
     if (['deleted', 'suspend'].includes(p.action) || removed.length) {
       const all = ['deleted', 'suspend'].includes(p.action)
+      await lockInstallations(db, [installation])
       const repos = await db.all(
         'select id,installation from repos where installation=$1 and ($2 or id=any($3::text[])) and not disabled order by id for update',
         [installation, all, removed],
       )
       for (const repo of repos) await disconnect(db, repo)
-      if (all) await invalidateSessions(db, installation)
-      else for (const id of removed) await invalidateSessions(db, installation, id)
+      await invalidateSessions(db, installation, all ? null : removed)
     }
     return 'installation'
   }
