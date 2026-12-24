@@ -12,6 +12,7 @@ export function signature(raw, sig, secret) {
 export async function github(token, path, method = 'GET', body) {
   const res = await fetch('https://api.github.com' + path, {
     method,
+    redirect: 'error',
     headers: {
       authorization: 'Bearer ' + token,
       accept: 'application/vnd.github+json',
@@ -38,14 +39,17 @@ export async function pages(call, path, key, max = 30) {
   }
   throw new Error('Pagination safety limit reached')
 }
-async function issueToken(repo) {
+export async function appIdentity() {
   const now = Math.floor(Date.now() / 1000)
-  const jwt = await new SignJWT({})
+  return new SignJWT({})
     .setProtectedHeader({ alg: 'RS256' })
     .setIssuer(env.GH_APP_ID)
     .setIssuedAt(now - 30)
     .setExpirationTime(now + 540)
     .sign(createPrivateKey(env.GH_PRIVATE_KEY.replace(/\\n/g, '\n')))
+}
+async function issueToken(repo) {
+  const jwt = await appIdentity()
   return github(jwt, '/app/installations/' + repo.installation + '/access_tokens', 'POST', {
     repository_ids: [Number(repo.id)],
   })
@@ -135,7 +139,8 @@ export async function signIn(code, verifier) {
   if (env.RELAY_OWNER_ID && String(userId) !== env.RELAY_OWNER_ID && !invited)
     fail(403, 'This GitHub account is not invited')
   const repos = []
-  for (const installation of await pages(get, '/user/installations', 'installations')) {
+  const installations = await pages(get, '/user/installations', 'installations')
+  for (const installation of installations) {
     if (installation.suspended_at) continue
     for (const r of await pages(
       get,
@@ -155,7 +160,19 @@ export async function signIn(code, verifier) {
     }
   }
   if (invited && repos.length !== 1) fail(403, 'Reviewer access unavailable')
-  return { login, userId: String(userId), repos, ...(invited && { stagingReviewer: true }) }
+  return {
+    login,
+    userId: String(userId),
+    repos,
+    ...(invited && { stagingReviewer: true }),
+    ...(env.RELAY_PUBLIC_FREE === 'true' && {
+      installationState: !installations.length
+        ? 'missing'
+        : installations.every((i) => i.suspended_at)
+          ? 'suspended'
+          : 'present',
+    }),
+  }
 }
 // Serialize session creation and revocation for one GitHub identity across replicas.
 export async function lockIdentity(db, userId) {

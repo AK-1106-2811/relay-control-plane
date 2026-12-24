@@ -984,6 +984,61 @@ body:has(dialog[open]) {
   padding: 0;
   height: 44px;
 }
+.free-entry > section {
+  width: 100%;
+  max-width: 520px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding: clamp(18px, 4vw, 34px);
+  overflow-wrap: anywhere;
+}
+.free-entry h1 {
+  line-height: 1.16;
+  font-size: clamp(24px, 4vw, 30px);
+}
+.free-entry :is(select, input:not([type='checkbox'])) {
+  min-width: 0;
+  max-width: 100%;
+}
+.free-entry .btn {
+  white-space: normal;
+  height: auto;
+  min-height: 42px;
+}
+.free-entry .session-actions {
+  border-top: 1px solid #e1e5ef;
+  padding-top: 14px;
+}
+.free-steps {
+  margin: 0;
+  padding-left: 22px;
+  line-height: 1.65;
+}
+.free-steps li::marker {
+  color: #5343cb;
+  font-weight: 650;
+}
+.free-explain {
+  background: #f2f3ff;
+  border-radius: 12px;
+  padding: 16px;
+  color: #30267a;
+  font-size: 14px;
+}
+.free-explain p,
+.free-help p,
+.free-choice {
+  font-size: 13px;
+  line-height: 1.55;
+  color: #445372;
+  margin: 6px 0 0;
+}
+.free-help summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #4d41ba;
+  font-size: 14px;
+}
 .session-actions,
 .review-header {
   display: flex;

@@ -37,6 +37,33 @@ export function ownershipTag(env) {
 
 export function validateRuntime(env) {
   ownershipTag(env)
+  if (env.RELAY_PUBLIC_FREE !== undefined && !['true', 'false'].includes(env.RELAY_PUBLIC_FREE))
+    throw Error('RELAY_PUBLIC_FREE must be true or false')
+  if (env.RELAY_PUBLIC_FREE === 'true') {
+    if (
+      env.MODE !== 'live' ||
+      env.PRACTICE_BRANCH ||
+      env.RELAY_OWNER_ID ||
+      env.RELAY_REPO_ID ||
+      env.RELAY_STAGING_REVIEWER_ID ||
+      env.RELAY_STAGING_HOLD ||
+      env.RELAY_STAGING_GOOGLE_FILE
+    )
+      throw Error(
+        'Public free access requires a separate live GitHub App and service without pilot settings',
+      )
+    if (
+      env.MODEL_NAME ||
+      env.MODEL_KEY ||
+      env.MODEL_URL ||
+      env.STRIPE_SECRET_KEY ||
+      env.STRIPE_WEBHOOK_SECRET ||
+      env.STRIPE_PRICE_ID ||
+      env.STRIPE_LIVE === 'true' ||
+      (env.BILLING_MODE && env.BILLING_MODE !== 'self-hosted')
+    )
+      throw Error('Public free access requires local checks with AI and payments disabled')
+  }
   integer(env, 'WORKERS', 1, 10)
   integer(env, 'DB_POOL', 1, 1000)
   integer(env, 'MAX_CONTEXT_BYTES', 1, 2147483647)

@@ -33,7 +33,7 @@ jobs:
           node tests/burst.mjs
         env:
           RELAY_TEST_DB: postgresql://postgres:relaytest@localhost/relay_ci
-      - run: node tests/browser.mjs
+      - run: node tests/browser.mjs && node tests/free-browser.mjs
       - run: node tests/login-lab.mjs --offline && node tests/login-browser.mjs
       - name: Restore a disposable backup and check the queued work
         env:
@@ -57,13 +57,17 @@ jobs:
       - name: Start production image on loopback with disposable credentials
         run: |
           docker build -t relay:check .
+          docker exec "${{ job.services.postgres.id }}" createdb -U postgres relay_free
           export GH_PRIVATE_KEY="$(openssl genrsa 2048 2>/dev/null)"
           export GH_WEBHOOK_SECRET="$(openssl rand -hex 32)"
           docker run --name relay-check --network host --detach \
             -e GH_PRIVATE_KEY -e GH_WEBHOOK_SECRET -e GH_APP_ID=1 -e GH_APP_SLUG=fixture \
+            -e RELAY_PUBLIC_FREE=true \
             -e GH_CLIENT_ID=fixture -e GH_CLIENT_SECRET=fixture -e ORIGIN=https://example.org \
-            -e DATABASE_URL=postgresql://postgres:relaytest@127.0.0.1/postgres relay:check
+            -e DATABASE_URL=postgresql://postgres:relaytest@127.0.0.1/relay_free relay:check
           trap 'docker logs relay-check; docker stop --time 30 relay-check' EXIT
           curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:4310/readyz
           curl -fsS http://127.0.0.1:4310/livez
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4310/api/me)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4310/login-lab.html)" = 410
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4310/install/complete)" = 303

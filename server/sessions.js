@@ -7,11 +7,22 @@ const randomValue = /^[A-Za-z0-9_-]{43}$/
 
 export function signInRoutes(app, db, demo, origin, cookie) {
   const env = process.env
+  const free = !demo && env.MODE === 'live' && env.RELAY_PUBLIC_FREE === 'true'
+  // The GitHub setup return is public. Never trust its installation ID,
+  // repository names or return URL. Start a new browser-bound sign-in.
+  if (free)
+    app.get('/install/complete', (_req, res) =>
+      res.set('Cache-Control', 'no-store').redirect(303, '/auth/github?setup=1'),
+    )
   app.get('/auth/github', async (req, res) => {
     if (demo) return res.redirect('/')
     const state = token()
     const verifier = token()
-    await db.all('insert into login_attempts(id,proof) values($1,$2)', [hash(state), hash(verifier)])
+    await db.all('insert into login_attempts(id,proof,after_install) values($1,$2,$3)', [
+      hash(state),
+      hash(verifier),
+      free && req.query.setup === '1',
+    ])
     res.cookie(proofCookie, verifier, { ...cookie, maxAge: 600000 })
     res.redirect(
       'https://github.com/login/oauth/authorize?' +
@@ -37,7 +48,7 @@ export function signInRoutes(app, db, demo, origin, cookie) {
       // cookie belonging to a newer attempt in the same browser.
       const attempt = await db.one(
         `delete from login_attempts where id=$1 and proof=$2
-        and started > clock_timestamp()-interval '10 minutes' returning started::text as started`,
+        and started > clock_timestamp()-interval '10 minutes' returning started::text as started,after_install`,
         [hash(state), hash(verifier)],
       )
       if (!attempt) return back('expired')
@@ -75,7 +86,9 @@ export function signInRoutes(app, db, demo, origin, cookie) {
         return true
       })
       if (!issued) return back('expired')
-      res.cookie('sid', sid, { ...cookie, maxAge: 900000 }).redirect(303, '/')
+      res
+        .cookie('sid', sid, { ...cookie, maxAge: 900000 })
+        .redirect(303, free && attempt.after_install ? '/?setup=github' : '/')
     } catch (err) {
       if (err.status === 403) return back('restricted')
       if (err.status === 401) return back('expired')

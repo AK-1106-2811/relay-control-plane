@@ -7,6 +7,7 @@ import { RequestStore } from './rate.js'
 import { operations } from './operations.js'
 import { activity, exportActivity } from './activity.js'
 import { installationRequests } from './github-limits.js'
+import { permissionGate } from './free.js'
 import { z } from 'zod'
 import { resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
@@ -30,9 +31,17 @@ import { attest, engine, provider, setVerifier, withdrawRequest } from './core.j
 import { billingClient, accounts, checkout, billingWebhook, portal, refreshBilling } from './billing.js'
 import { subscription, periodLimit, liveMode, setBudget } from './meter.js'
 
-export function application(db, demo, receive = ingest, stripe = demo ? null : billingClient()) {
+export function application(
+  db,
+  demo,
+  receive = ingest,
+  stripe = demo ? null : billingClient(),
+  client = appClient,
+) {
   const app = express()
   const env = process.env
+  const publicFree = !demo && env.MODE === 'live' && env.RELAY_PUBLIC_FREE === 'true'
+  const checkPermission = publicFree && permissionGate(db, client)
   const origin = demo ? 'http://127.0.0.1:' + (env.PORT || 4310) : env.ORIGIN
   const cookie = { httpOnly: true, secure: !demo, sameSite: 'lax', path: '/' }
   if (env.PROXY_HOPS) app.set('trust proxy', Number(env.PROXY_HOPS))
@@ -114,7 +123,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
         .send(
           '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Relay practice</title><main style="font:1rem/1.6 system-ui;max-width:32rem;margin:10vh auto;padding:16px"><h1>Relay practice</h1><p>Sign in to Relay, then open the login exercise from Conflicts.</p><a href="/">Return to Relay</a></main></html>',
         )
-    if (!profile) fail(401, 'Sign in to continue')
+    if (!profile) fail(401, 'Sign in to continue', publicFree ? { publicFree: true } : {})
     // Recheck the configured invitation for sessions that survive a redeploy.
     if (
       !demo &&
@@ -159,7 +168,8 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
       repos,
       connected,
       demo,
-      practiceAvailable: demo || env.MODE !== 'staging',
+      publicFree,
+      practiceAvailable: demo || (!publicFree && env.MODE !== 'staging'),
       billing:
         stripe && !req.user.practice
           ? { limit: periodLimit(), live: liveMode(), accounts: await accounts(db, req.user) }
@@ -227,6 +237,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
       )
       if (!repo || !req.user.userId || req.user.practice) fail(403, 'Team review is unavailable.')
       if (req.path === '/' && req.method === 'GET') {
+        if (checkPermission) await checkPermission(req)
         const pulls = await req.workspace((t) =>
           t.all(
             'select num,sha,title,issue,status,detail from pulls where repo=$1 order by updated desc',
@@ -237,6 +248,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
       }
       const match = /^\/reviews\/(\d+)\/(confirm|request-changes|withdraw)$/.exec(req.path)
       if (match && req.method === 'POST') {
+        if (checkPermission) await checkPermission(req)
         const decideReview = match[2] === 'withdraw' ? withdrawRequest : attest
         await req.workspace((t) =>
           decideReview(t, id, match[1], req.body, req.user.login, {
@@ -250,6 +262,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
       }
       fail(403, 'Only a repository administrator can perform this action.')
     }
+    if (checkPermission) await checkPermission(req)
     if (req.path === '/connect' && req.method === 'POST' && !demo) {
       await db.tx(async (t) => {
         const record = await register(t, req.repo, req.sessionId)
@@ -486,6 +499,7 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
       (req, res, next) => {
         res.set('Cache-Control', 'private, no-store')
         res.set('X-Robots-Tag', 'noindex')
+        if (publicFree) return res.sendStatus(410)
         return requireSession(req, res, next)
       },
       (req, res) => res.sendFile(resolve('dist', file)),
@@ -512,6 +526,10 @@ export function application(db, demo, receive = ingest, stripe = demo ? null : b
     if (err.code === '23505')
       return res.status(409).json({ error: 'That name or request already exists.' })
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON' })
+    if (err.status === 503 && err.code === 'RELAY_PERMISSION_UNAVAILABLE')
+      return res
+        .status(503)
+        .json({ error: 'GitHub could not confirm your permissions. Try again shortly.' })
     if (err.status && err.status < 500)
       return res.status(err.status).json({ error: err.message, ...err.extra })
     console.error('Request failed', res.get('X-Request-Id'), err.code || err.http || err.name)

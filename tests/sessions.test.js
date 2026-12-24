@@ -7,7 +7,7 @@ import { connect, hash } from './database.js'
 import { maintain } from '../server/worker.js'
 import { register } from '../server/github.js'
 
-async function fixture(t) {
+async function fixture(t, free = false) {
   const db = await connect()
   Object.assign(process.env, {
     ORIGIN: 'https://relay.example.org',
@@ -17,10 +17,18 @@ async function fixture(t) {
     RELAY_OWNER_ID: '',
     RELAY_REPO_ID: '',
     MODE: 'live',
+    RELAY_PUBLIC_FREE: String(free),
+    GH_APP_SLUG: 'relay-fixture',
     RELAY_STAGING_REVIEWER_ID: '',
     PRACTICE_BRANCH: '',
   })
-  const server = application(db, false, undefined, null).listen(0, '127.0.0.1')
+  const server = application(db, false, undefined, null, async (repo) => async (path) => {
+    fake.checks.push([repo.installation, repo.id, path])
+    if (fake.offline) throw Error('No connection')
+    if (path === '')
+      return { id: Number(repo.id), full_name: repo.name, default_branch: 'main', ...fake.remote }
+    return { user: { id: fake.admin.id }, permission: 'admin', ...fake.permission }
+  }).listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(async () => {
     server.close()
@@ -36,7 +44,7 @@ async function fixture(t) {
     })
   const admin = { login: 'sam', id: 21 }
   const calls = []
-  const fake = { admin, ok: true }
+  const fake = { admin, ok: true, checks: [] }
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const path = new URL(url)
     if (path.origin === 'https://github.com' && path.pathname === '/login/oauth/access_token') {
@@ -49,7 +57,21 @@ async function fixture(t) {
     assert.equal(path.origin, 'https://api.github.com')
     assert.equal(options.headers.authorization, 'Bearer fixture-token')
     if (path.pathname === '/user') return Response.json(admin)
-    if (path.pathname === '/user/installations') return Response.json({ installations: [{ id: 40 }] })
+    if (path.pathname === '/user/installations')
+      return Response.json({ installations: fake.installations ?? [{ id: 40 }] })
+    if (path.pathname === '/user/installations/41/repositories')
+      return Response.json({
+        repositories: [
+          { id: 11, full_name: 'other/cart', default_branch: 'main', permissions: { admin: true } },
+          {
+            id: 12,
+            full_name: 'other/archived',
+            default_branch: 'main',
+            archived: true,
+            permissions: { admin: true },
+          },
+        ],
+      })
     assert.equal(path.pathname, '/user/installations/40/repositories')
     if (fake.duringList) await fake.duringList()
     return Response.json({
@@ -60,8 +82,8 @@ async function fixture(t) {
       ],
     })
   })
-  async function start() {
-    const response = await read('/auth/github')
+  async function start(url = '/auth/github') {
+    const response = await read(url)
     assert.equal(response.status, 302)
     assert.equal(response.headers.get('cache-control'), 'no-store')
     const authorize = new URL(response.headers.get('location'))
@@ -123,6 +145,112 @@ async function fixture(t) {
     })
   return { db, read, start, login, calls, fake, logout, revoke, webhook }
 }
+
+test('public setup discards URL claims, requires fresh sign-in and only connects a selected admin repository', async (t) => {
+  const { read, start, login, fake, db } = await fixture(t, true)
+  const setup = await read('/install/complete?installation_id=999&return_to=https://example.org')
+  assert.equal(setup.status, 303)
+  assert.equal(setup.headers.get('location'), '/auth/github?setup=1')
+  assert.equal(setup.headers.get('set-cookie'), null)
+  assert.equal((await (await read('/api/me')).json()).publicFree, true)
+  fake.installations = []
+  const first = await login()
+  const me = async (sid) => (await read('/api/me', sid)).json()
+  const empty = await me(first)
+  assert.equal(empty.installationState, 'missing')
+  assert.equal(empty.install, 'https://github.com/apps/relay-fixture/installations/new')
+  assert.deepEqual(empty.repos, [])
+  fake.installations = [{ id: 40, suspended_at: '2026-01-01' }]
+  assert.equal((await me(await login())).installationState, 'suspended')
+  fake.installations = [{ id: 40 }, { id: 41 }]
+  const attempt = await start(setup.headers.get('location'))
+  const result = await attempt.finish(attempt.proof + '; ' + first)
+  assert.equal(result.headers.get('location'), '/?setup=github')
+  assert.equal((await read('/api/me', first)).status, 401)
+  const sid = result.headers
+    .getSetCookie()
+    .find((c) => c.startsWith('sid='))
+    .split(';')[0]
+  const u = await me(sid)
+  assert.deepEqual(
+    u.repos.map((r) => r.id),
+    ['8', '11'],
+  )
+  assert.deepEqual(u.connected, [])
+  assert.deepEqual([u.provider, u.billing, u.practiceAvailable], [null, null, false])
+  for (const path of ['/login-lab.html', '/login-lab.js'])
+    assert.equal((await read(path, sid)).status, 410)
+  const post = (id, verifier = 'core') =>
+    read('/api/repos/' + id + '/connect', sid, {
+      method: 'POST',
+      headers: { origin: process.env.ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify({ verifier }),
+    })
+  for (const id of [9, 10, 12, 999]) assert.equal((await post(id)).status, 403)
+  assert.equal((await post(11, 'model')).status, 409)
+  assert.deepEqual(await db.all('select id from repos'), [])
+  fake.remote = { has_issues: false }
+  assert.equal((await post(11)).status, 409)
+  fake.remote = {}
+  assert.equal((await post(11)).status, 200)
+  assert.deepEqual((await me(sid)).connected, ['11'])
+  assert.deepEqual(await db.all('select id,installation,verifier from repos'), [
+    { id: '11', installation: '41', verifier: 'core' },
+  ])
+  assert.deepEqual(await db.all('select repo from jobs'), [{ repo: '11' }])
+  assert.ok(fake.checks.every(([installation, id]) => installation === '41' && id === '11'))
+  assert.equal((await read('/api/repos/11', sid)).status, 200)
+  const count = fake.checks.length
+  assert.equal((await read('/api/repos/11', sid)).status, 200)
+  assert.equal(fake.checks.length, count)
+  fake.admin.id = 22
+  fake.admin.login = 'pat'
+  fake.installations = [{ id: 40 }]
+  const other = await login()
+  assert.deepEqual((await me(other)).connected, [])
+  assert.equal((await read('/api/repos/11', other)).status, 403)
+  fake.admin.id = 21
+  fake.admin.login = 'sam'
+  const edit = () =>
+    read('/api/repos/11/agents', sid, {
+      method: 'POST',
+      headers: { origin: process.env.ORIGIN, 'content-type': 'application/json' },
+      body: '{"name":"Blue"}',
+    })
+  fake.offline = true
+  assert.equal((await edit()).status, 503)
+  fake.offline = false
+  fake.permission = { permission: 'write' }
+  assert.equal((await edit()).status, 403)
+  assert.equal((await read('/api/me', sid)).status, 401)
+  assert.equal((await read('/api/me', other)).status, 200)
+  assert.deepEqual(await db.all('select id from agents'), [])
+})
+
+test('public setup checks repository and user identity again and refuses a different or archived target', async (t) => {
+  const { login, read, db, fake } = await fixture(t, true)
+  for (const [remote, permission] of [
+    [{ id: 22 }, {}],
+    [{ archived: true }, {}],
+    [{ full_name: 'other/cart' }, {}],
+    [{}, { user: { id: 22 } }],
+  ]) {
+    Object.assign(fake, { remote, permission })
+    const sid = await login()
+    assert.equal(
+      (
+        await read('/api/repos/8/connect', sid, {
+          method: 'POST',
+          headers: { origin: process.env.ORIGIN, 'content-type': 'application/json' },
+          body: '{"verifier":"core"}',
+        })
+      ).status,
+      403,
+    )
+    assert.equal((await read('/api/me', sid)).status, 401)
+  }
+  assert.deepEqual(await db.all('select id from repos'), [])
+})
 
 test('repository removal during sign-in rejects stale permissions even before the first connection', async (t) => {
   const { db, read, start, login, fake, webhook } = await fixture(t)

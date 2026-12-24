@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import { connect } from './database.js'
 import { ownershipTag, validateSettings } from '../server/config.js'
 import { application } from '../server/app.js'
+import { checkService, permissionGate } from '../server/free.js'
 import { drain } from '../server/operations.js'
 import { manifest, validateStaging } from '../server/managed.js'
 
@@ -26,6 +27,20 @@ test('live settings require verified remote TLS, valid credentials and safe nume
     DATABASE_URL: 'postgresql://db.test/relay?sslmode=verify-full',
   }
   assert.deepEqual(validateSettings(env), { demo: false })
+  const free = { ...env, RELAY_PUBLIC_FREE: 'true' }
+  assert.deepEqual(validateSettings(free), { demo: false })
+  for (const change of [
+    { MODE: 'demo' },
+    { RELAY_REPO_ID: '42' },
+    { RELAY_OWNER_ID: '91' },
+    { MODEL_KEY: 'x' },
+    { BILLING_MODE: 'stripe' },
+    { STRIPE_SECRET_KEY: 'x' },
+    { RELAY_STAGING_HOLD: 'true' },
+    { RELAY_PUBLIC_FREE: 'yes' },
+  ])
+    assert.throws(() => validateSettings({ ...free, ...change }), /public free|RELAY_PUBLIC_FREE/i)
+  assert.throws(() => validateStaging({ ...free, MODE: 'staging' }), /public free/i)
   assert.throws(() => validateSettings({ NODE_ENV: 'production' }))
   for (const invalid of [
     { DATABASE_URL: 'postgres://remote.test/db' },
@@ -41,6 +56,54 @@ test('live settings require verified remote TLS, valid credentials and safe nume
     { PORT: '65536' },
   ])
     assert.throws(() => validateSettings({ ...env, ...invalid }))
+})
+test('free hosting refuses another service database, and preserves its app and origin across restarts', async (t) => {
+  const db = await connect()
+  t.after(() => db.close())
+  const env = { RELAY_PUBLIC_FREE: 'true', ORIGIN: 'https://example.org', GH_APP_ID: '42' }
+  await db.all("insert into repos(id,name) values('8','test/project')")
+  await assert.rejects(checkService(db, env), /fresh dedicated/)
+  await db.all("delete from repos where id='8'")
+  await Promise.all([checkService(db, env), checkService(db, env)])
+  for (const change of [
+    { RELAY_PUBLIC_FREE: 'false' },
+    { ORIGIN: 'https://other.example.org' },
+    { GH_APP_ID: '55' },
+  ])
+    await assert.rejects(checkService(db, { ...env, ...change }), /different public free/)
+  assert.equal((await db.all('select * from free_service')).length, 1)
+})
+
+test('public reviewer read cache expires and never authorizes another session or a write', async () => {
+  let now = 0,
+    permission = 'write',
+    calls = 0
+  const gate = permissionGate(
+    { one: async () => undefined, all: async () => [] },
+    async () => async () => {
+      calls++
+      return { user: { id: 8 }, permission }
+    },
+    () => now,
+  )
+  const req = {
+    method: 'GET',
+    repo: { id: '2', name: 'org/cart', role: 'reviewer', installation: '7' },
+    sessionId: 'session',
+    user: { userId: '8', login: 'alex' },
+  }
+  await gate(req)
+  permission = 'read'
+  now = 59000
+  await gate(req)
+  assert.equal(calls, 1)
+  await assert.rejects(gate({ ...req, sessionId: 'other' }), { status: 403 })
+  now = 60000
+  await assert.rejects(gate(req), { status: 403 })
+  permission = 'admin'
+  await gate(req)
+  permission = 'read'
+  await assert.rejects(gate({ ...req, method: 'POST' }), { status: 403 })
 })
 test('site ownership is opt-in, operator-only and excluded from the classroom and demo', () => {
   const value = 'test-owner_123456789'

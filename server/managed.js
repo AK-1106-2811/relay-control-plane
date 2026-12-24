@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs'
 import { connect, token, enqueue } from './db.js'
 import { application } from './app.js'
 import { appClient, ingest } from './github.js'
+import { checkService } from './free.js'
 import { runOne, maintain, workers } from './worker.js'
 import { drain, onShutdown } from './operations.js'
 import { ownershipTag, validateDatabase, validateRuntime } from './config.js'
@@ -218,6 +219,7 @@ export async function serve({ staging = false } = {}) {
     throw Error('Invalid private pilot settings')
   Object.assign(env, { ORIGIN: origin, MODEL_NAME: staging ? '' : 'git-lesson-v1', PROXY_HOPS: '1' })
   const db = await connect(env.DATABASE_URL)
+  await checkService(db, env)
   await db.all(
     'create table if not exists relay_registration(singleton boolean primary key default true check(singleton),encrypted text not null)',
   )

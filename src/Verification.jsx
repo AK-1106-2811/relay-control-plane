@@ -1,8 +1,8 @@
 import React, { useState } from 'react'
 import { ShieldCheck, Bot, ClipboardCopy, ExternalLink } from 'lucide-react'
 
-export function VerificationChoice({ provider, value, onChange, mixed, onMixed, billing }) {
-  return (
+export function VerificationChoice({ provider, value, onChange, mixed, onMixed, billing, publicFree }) {
+  const methods = (
     <>
       <fieldset className="verify-options">
         <legend>Who checks the work?</legend>
@@ -53,6 +53,21 @@ export function VerificationChoice({ provider, value, onChange, mixed, onMixed, 
           </span>
         </label>
       </fieldset>
+    </>
+  )
+  return (
+    <>
+      {publicFree ? (
+        <div className="free-explain">
+          <strong>Free local checks</strong>
+          <p>
+            Relay compares files and matching edits on this server. A person checks that the change
+            solves the issue. No AI or payment is required.
+          </p>
+        </div>
+      ) : (
+        methods
+      )}
       <div className="contribution-option">
         <label className="check">
           <input type="checkbox" checked={mixed} onChange={(e) => onMixed(e.target.checked)} />
@@ -82,7 +97,7 @@ export function VerifySettings(props) {
     </>
   )
 }
-function MethodSettings({ repo, provider, mutate, busy, setToast, billing }) {
+function MethodSettings({ repo, provider, mutate, busy, setToast, billing, publicFree }) {
   const changed = repo.verifier === 'model' && (!provider || repo.provider_id !== provider.id)
   const [value, set] = useState(changed ? 'core' : repo.verifier)
   const [mixed, setMixed] = useState(repo.mixed)
@@ -95,6 +110,7 @@ function MethodSettings({ repo, provider, mutate, busy, setToast, billing }) {
         </p>
       )}
       <VerificationChoice
+        publicFree={publicFree}
         billing={billing}
         value={value}
         provider={provider}
@@ -236,7 +252,7 @@ export function ReviewInbox({
           Signed in as {user.login} · Reviewer access ·{' '}
           {repo.verifier === 'core' ? 'Local checks and team review' : 'AI-assisted review'}
         </p>
-        {user.repos.some((r) => !user.connected.includes(r.id)) && (
+        {(user.publicFree || user.repos.some((r) => !user.connected.includes(r.id))) && (
           <button className="btn" onClick={() => add(true)}>
             Connect another repository
           </button>

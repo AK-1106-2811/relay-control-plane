@@ -129,6 +129,7 @@ async function api(url, data) {
   if (!response.ok)
     throw Object.assign(new Error(json.error || 'Request failed'), {
       status: response.status,
+      publicFree: json.publicFree === true,
       conflict: json.conflict,
     })
   return json
@@ -257,17 +258,23 @@ function SessionControls({ user }) {
     </div>
   )
 }
-function Login({ user, error }) {
+function Login({ user, error, publicFree = user?.publicFree, afterInstall = false }) {
   const [method, setMethod] = useState('core')
   const [mixed, setMixed] = useState(false)
   const [selected, choose] = useState('')
   const [failure, setFailure] = useState('')
   const [pending, setPending] = useState(false)
+  const [filter, setFilter] = useState('')
+  const choices = (user?.repos || []).filter((r) =>
+    r.name.toLowerCase().includes(filter.trim().toLowerCase()),
+  )
+  const selectedRepo = choices.find((r) => r.id === selected)
   async function connect() {
     setPending(true)
     try {
       await api('/api/repos/' + selected + '/connect', policyBody(method, user.provider, mixed))
       localStorage.repo = selected
+      if (publicFree) return location.replace('/')
       if (user.billing && method === 'model') location.hash = 'Settings'
       location.reload()
     } catch (e) {
@@ -276,45 +283,115 @@ function Login({ user, error }) {
     }
   }
   return (
-    <div className="entry">
+    <div className={publicFree ? 'entry free-entry' : 'entry'}>
       <section className="panel">
         <Logo />
         <h1>
-          {user?.stagingReviewer
-            ? 'Review access pending'
-            : user
-              ? 'Connect a repository'
-              : 'Keep coding agents in sync'}
+          {publicFree
+            ? !user
+              ? 'Coordinate your coding agents'
+              : user.repos.length
+                ? 'Choose a repository'
+                : 'Connect GitHub to Relay'
+            : user?.stagingReviewer
+              ? 'Review access pending'
+              : user
+                ? 'Connect a repository'
+                : 'Keep coding agents in sync'}
         </h1>
         {error && (
           <div role="alert" className="warn">
             {error}
           </div>
         )}
-        <p>
-          {!user
-            ? 'Reserve files, catch duplicate fixes and check each pull request against its issue.'
-            : user.stagingReviewer
-              ? 'Ask the owner to turn on team access. Then refresh GitHub access to open your review inbox.'
-              : user.practice
-                ? 'Install the app on your training repository, then refresh GitHub access. The Git lesson verifier runs without an external model.'
-                : 'Choose a GitHub repository you administer. Each repository has its own agents, reservations and review policy.'}
-        </p>
+        {publicFree ? (
+          <>
+            <p className="free-intro">
+              {!user
+                ? 'Give each agent a turn, spot duplicate work and review changes before merging. Free for GitHub repositories.'
+                : user.repos.length
+                  ? 'Choose one repository you administer. Each has its own agents, file reservations and reviews.'
+                  : user.installationState === 'suspended'
+                    ? 'GitHub reports that your installation is suspended. Ask its owner to restore access, then refresh.'
+                    : user.installationState === 'present'
+                      ? 'No new repositories are available. Check the app’s repository selection and your GitHub administrator access. Reviewers need a team invitation.'
+                      : 'Install Relay on a personal or organization account. Choose Only select repositories on GitHub and start with one test project.'}
+            </p>
+            {!user && (
+              <ol className="free-steps">
+                <li>Sign in on GitHub.</li>
+                <li>Install the app on repositories you choose.</li>
+                <li>Connect one project and add your first agent.</li>
+              </ol>
+            )}
+            {!user?.repos.length && (
+              <div className="free-explain">
+                <strong>What Relay can do</strong>
+                <p>
+                  Read code, issues and pull requests, then publish checks. Relay cannot push code or
+                  merge changes. Local checks run on the Relay server. No code goes to an AI provider.
+                </p>
+              </div>
+            )}
+          </>
+        ) : (
+          <p>
+            {!user
+              ? 'Reserve files, catch duplicate fixes and check each pull request against its issue.'
+              : user.stagingReviewer
+                ? 'Ask the owner to turn on team access. Then refresh GitHub access to open your review inbox.'
+                : user.practice
+                  ? 'Install the app on your training repository, then refresh GitHub access. The Git lesson verifier runs without an external model.'
+                  : 'Choose a GitHub repository you administer. Each repository has its own agents, reservations and review policy.'}
+          </p>
+        )}
         {!!user?.repos.length && (
           <>
+            {publicFree && user.repos.length > 5 && (
+              <label>
+                Find a repository
+                <input
+                  type="search"
+                  value={filter}
+                  placeholder="Owner or repository name"
+                  onChange={(e) => {
+                    setFilter(e.target.value)
+                    choose('')
+                    setFailure('')
+                  }}
+                />
+                <small role="status">
+                  {choices.length} of {user.repos.length} available
+                </small>
+              </label>
+            )}
             <label>
               GitHub repository
-              <select value={selected} onChange={(e) => choose(e.target.value)}>
+              <select
+                disabled={pending || !choices.length}
+                value={selected}
+                onChange={(e) => {
+                  choose(e.target.value)
+                  setFailure('')
+                }}
+              >
                 <option value="">Select a repository</option>
-                {user.repos.map((r) => (
+                {choices.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name}
                   </option>
                 ))}
               </select>
             </label>
+            {publicFree && selectedRepo && (
+              <p className="free-choice">
+                Relay will check open pull requests in <strong>{selectedRepo.name}</strong>. GitHub
+                branch rules stay unchanged.
+              </p>
+            )}
             {!user.practice && (
               <VerificationChoice
+                publicFree={publicFree}
                 billing={user.billing}
                 value={method}
                 onChange={setMethod}
@@ -328,21 +405,44 @@ function Login({ user, error }) {
                 {failure}
               </div>
             )}
-            <Button primary disabled={!selected || pending} onClick={connect}>
-              {gh}Connect repository
+            <Button primary disabled={!selectedRepo || pending} onClick={connect}>
+              {gh}
+              {pending ? 'Connecting…' : 'Connect repository'}
             </Button>
           </>
         )}
         <Subscriptions api={api} user={user} />
+        {publicFree && user && (
+          <details className="free-help">
+            <summary>Missing a repository?</summary>
+            <p>
+              Check that you signed in with the right GitHub account. Add the repository to Relay’s
+              installation and check that it is active and unarchived. An organization owner may need to
+              approve your request. Then refresh GitHub access.
+            </p>
+            <p>
+              Joining as a reviewer? Ask the administrator to enable team access. You need GitHub write
+              access and a fresh sign-in.
+            </p>
+          </details>
+        )}
         {user?.install && (
-          <a className="btn" href={user.install}>
+          <a className={publicFree && !user.repos.length ? 'btn primary' : 'btn'} href={user.install}>
             Install the GitHub App <ExternalLink />
           </a>
         )}
-        <a className={user?.repos.length ? 'btn' : 'btn primary'} href="/auth/github">
+        <a
+          className={user && (publicFree || user.repos.length) ? 'btn' : 'btn primary'}
+          href={publicFree && user ? '/auth/github?setup=1' : '/auth/github'}
+        >
           {gh}
           {user ? 'Refresh GitHub access' : 'Continue with GitHub'}
         </a>
+        {afterInstall && user?.connected.length > 0 && (
+          <a className="btn" href="/">
+            Open existing workspace
+          </a>
+        )}
         {user ? (
           <>
             <small>Signed in as @{user.login}</small>
@@ -358,6 +458,8 @@ function Login({ user, error }) {
   )
 }
 function Shell() {
+  const [free, setFree] = useState(false)
+  const [afterInstall, setAfterInstall] = useState(false)
   const [user, setUser] = useState(),
     [data, setData] = useState(),
     [err, setErr] = useState(''),
@@ -400,6 +502,11 @@ function Shell() {
     api('/api/me')
       .then((u) => {
         setUser(u)
+        setFree(u.publicFree)
+        if (u.publicFree && new URLSearchParams(location.search).get('setup') === 'github') {
+          setAfterInstall(true)
+          return
+        }
         if (result) {
           setToast(result + ' Still signed in as @' + u.login + '.')
           if (!u.connected.length) setErr(result)
@@ -413,6 +520,7 @@ function Shell() {
       })
       .catch((e) => {
         setUser(null)
+        setFree(e.publicFree)
         if (result) setErr(result)
         else if (e.status !== 401) setErr(e.message)
       })
@@ -471,7 +579,15 @@ function Shell() {
       setBusy(false)
     }
   }
-  if (user === null || (user && !user.connected.length)) return <Login user={user} error={err} />
+  if (user && afterInstall)
+    return (
+      <Login
+        afterInstall
+        user={{ ...user, repos: user.repos.filter((r) => !user.connected.includes(r.id)) }}
+      />
+    )
+  if (user === null || (user && !user.connected.length))
+    return <Login user={user} publicFree={free} error={err} />
   if (!data)
     return (
       <div className="entry">
@@ -1163,6 +1279,7 @@ function SettingsPage() {
       )}
       {!user.demo && !user.practice && (
         <VerifySettings
+          publicFree={user.publicFree}
           key={repo.id}
           repo={repo}
           provider={user.provider}
@@ -1423,9 +1540,16 @@ function Content({ type, item }) {
           ) : user.demo ? (
             <Button onClick={() => popup('Connect GitHub')}>Connect GitHub</Button>
           ) : (
-            <a className="btn" href={user.install}>
-              Install on GitHub <ExternalLink />
-            </a>
+            <>
+              <a className="btn" href={user.install}>
+                Install on GitHub <ExternalLink />
+              </a>
+              {user.publicFree && (
+                <a className="btn" href="/auth/github?setup=1">
+                  Refresh GitHub access
+                </a>
+              )}
+            </>
           )}
         </>
       )
@@ -1434,6 +1558,7 @@ function Content({ type, item }) {
         <>
           <p>Choose a review method for {item.name}.</p>
           <VerificationChoice
+            publicFree={user.publicFree}
             billing={user.billing}
             value={method}
             onChange={setMethod}

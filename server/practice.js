@@ -1,6 +1,7 @@
 // Personal, loopback-only lesson host. No GitHub control token is returned to a browser.
 import http from 'node:http'
 import { application } from './app.js'
+import { checkService } from './free.js'
 import { register, ingest } from './github.js'
 import { connect, log, token, hash, enqueue } from './db.js'
 import { workers } from './worker.js'
@@ -27,6 +28,7 @@ export async function practice({ call, login, name, repoId, branch, dir, port = 
   })
   delete process.env.PROXY_HOPS
   const db = await connect(null, dir)
+  await checkService(db, {})
   const id = String(repoId)
   const config = { id, name, installation: id, branch: remote.default_branch }
   await register(db, config)

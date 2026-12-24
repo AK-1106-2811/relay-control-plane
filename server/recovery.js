@@ -18,6 +18,7 @@ export const recoveryTables = [
   'billing_events',
   'request_windows',
   'sessions',
+  'free_service',
   'login_attempts',
   'session_revocations',
   'installation_revocations',

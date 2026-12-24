@@ -79,12 +79,16 @@ CREATE INDEX IF NOT EXISTS expired_windows ON request_windows(expires);
 CREATE TABLE IF NOT EXISTS sessions (
  id text primary key, profile jsonb, expires timestamptz not null
 );
+CREATE TABLE IF NOT EXISTS free_service (
+ singleton boolean primary key check(singleton), app_id text not null, origin text not null
+);
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS login_started timestamptz;
 CREATE INDEX IF NOT EXISTS sessions_by_user ON sessions ((profile->>'userId'));
 CREATE TABLE IF NOT EXISTS login_attempts (
  id text primary key, proof text not null, started timestamptz not null default clock_timestamp()
 );
 CREATE INDEX IF NOT EXISTS login_attempts_by_time ON login_attempts(started);
+ALTER TABLE login_attempts ADD COLUMN IF NOT EXISTS after_install boolean not null default false;
 CREATE TABLE IF NOT EXISTS session_revocations (
  user_id text primary key, revoked_at timestamptz not null
 );

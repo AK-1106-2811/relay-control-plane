@@ -6,10 +6,12 @@ import { validateSettings } from './config.js'
 import { drain, onShutdown } from './operations.js'
 import { queueTimer } from './leases.js'
 import { billingClient, billingTimer } from './billing.js'
+import { checkService } from './free.js'
 const env = process.env
 const { demo } = validateSettings(env)
 const stripe = demo ? null : billingClient()
 const db = await connect(demo ? null : env.DATABASE_URL, demo ? env.DEMO_DIR : undefined)
+await checkService(db, env)
 if (demo) await seed(db)
 const stop = demo ? async () => {} : workers(db)
 const stopQueue = queueTimer(db)
