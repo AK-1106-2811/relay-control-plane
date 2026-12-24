@@ -39,6 +39,24 @@ Run `node bin/check-free.js` with the free service environment injected before o
 
 Relay ignores installation IDs and return destinations in [GitHub setup redirects](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/about-the-setup-url). It lists [repositories available to the signed-in user](https://docs.github.com/en/rest/apps/installations#list-repositories-accessible-to-the-user-access-token). It checks [current collaborator permissions](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user) on repository requests. Successful dashboard reads can be reused for up to 60 seconds per session and repository. Repository changes and activity exports require a new permission check. An outage stops those operations. A confirmed loss of access ends the affected browser session. The repository list can reflect the last sign-in until the session expires or is refreshed. Removing one person's access does not revoke independent agent keys.
 
+## Rehearse a team review without a GitHub account
+
+With Node 24 and the project dependencies installed, run this from the project folder with the default test settings.
+
+```sh
+node --test --test-name-pattern="free team lifecycle" tests/sessions.test.js
+```
+
+The test uses a temporary local database and simulated GitHub responses. It runs Relay's sign-in, agent, review and notification code. A passing result means all of these checks worked together.
+
+1. An owner connects a repository and enables independent review. A teammate must sign in again and cannot create agent keys.
+2. Blue reserves `cart.js`. Gold requests the same file and waits.
+3. The owner submits a change. Relay refuses self-approval. The teammate reviews the change and the simulated GitHub check passes.
+4. A new commit makes the first approval obsolete. The earlier review cannot be reused. A fresh review passes.
+5. The owner removes and reconnects the repository. Both old keys stop working. The new workspace starts empty and the old review history stays archived.
+
+No branch is created on GitHub. This exercise cannot confirm real GitHub permissions, check delivery or branch protection.
+
 ## Release checks
 
 - Run `npm test`, `npm run test:browser` and `node tests/free-browser.mjs` after building. The last exercise uses Chrome, a temporary local server and simulated GitHub. [CI](.github/workflows/checks.yml) repeats the tests against PostgreSQL and starts the image with a disposable database.

@@ -4,7 +4,7 @@ import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { application } from '../server/app.js'
 import { connect, hash } from './database.js'
-import { maintain } from '../server/worker.js'
+import { maintain, runOne } from '../server/worker.js'
 import { register } from '../server/github.js'
 
 async function fixture(t, free = false) {
@@ -27,6 +27,7 @@ async function fixture(t, free = false) {
     if (fake.offline) throw Error('No connection')
     if (path === '')
       return { id: Number(repo.id), full_name: repo.name, default_branch: 'main', ...fake.remote }
+    if (fake.members) return fake.members[path]
     return { user: { id: fake.admin.id }, permission: 'admin', ...fake.permission }
   }).listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -76,7 +77,7 @@ async function fixture(t, free = false) {
     if (fake.duringList) await fake.duringList()
     return Response.json({
       repositories: [
-        { id: 8, full_name: 'org/a', default_branch: 'main', permissions: { admin: true } },
+        { id: 8, full_name: 'org/a', default_branch: 'main', permissions: fake.role ?? { admin: true } },
         { id: 9, full_name: 'org/b', default_branch: 'main', permissions: { push: true } },
         { id: 10, full_name: 'org/c', permissions: { pull: true } },
       ],
@@ -250,6 +251,131 @@ test('public setup checks repository and user identity again and refuses a diffe
     assert.equal((await read('/api/me', sid)).status, 401)
   }
   assert.deepEqual(await db.all('select id from repos'), [])
+})
+
+test('free team lifecycle keeps approvals tied to a commit and retires both agent keys on removal', async (t) => {
+  const { read, fake, login, webhook, db } = await fixture(t, true)
+  fake.members = {
+    '/collaborators/sam/permission': { user: { id: 21 }, permission: 'admin' },
+    '/collaborators/pat/permission': { user: { id: 22 }, permission: 'write' },
+  }
+  const owner = await login()
+  const post = async (sid, path, body, status = 200) => {
+    const response = await read('/api/repos/8/' + path, sid, {
+      method: 'POST',
+      headers: { origin: process.env.ORIGIN, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    assert.equal(response.status, status, path)
+    return response.json()
+  }
+  await post(owner, 'connect', { verifier: 'core' })
+  Object.assign(fake.admin, { login: 'pat', id: 22 })
+  fake.role = { push: true }
+  const early = await login()
+  await post(owner, 'team', { enabled: true, independent: true })
+  assert.equal((await read('/api/repos/8', early)).status, 403)
+  const reviewer = await login()
+  await post(reviewer, 'agents', { name: 'Unwanted' }, 403)
+  const { key: blue } = await post(owner, 'agents', { name: 'Blue' })
+  const { key: gold } = await post(owner, 'agents', { name: 'Gold' })
+  const reserve = (key, issue) =>
+    read('/v1/leases', '', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+      body: JSON.stringify({ issue, paths: ['cart.js'], wait: true }),
+    })
+  const first = await reserve(blue, 1)
+  assert.equal(first.status, 200)
+  const { lease } = await first.json()
+  assert.equal((await reserve(gold, 2)).status, 202)
+  const repository = { id: 8, full_name: 'org/a', default_branch: 'main' }
+  const pr = {
+    number: 42,
+    state: 'open',
+    title: 'Round totals',
+    body: 'Fixes #1',
+    user: { id: 21 },
+    changed_files: 1,
+    head: { repo: repository, ref: lease.branch, sha: 'a'.repeat(40) },
+    base: { repo: repository, ref: 'main', sha: 'b'.repeat(40) },
+  }
+  const send = async (action) => {
+    const result = await webhook('pull_request', {
+      action,
+      repository,
+      installation: { id: 40 },
+      number: pr.number,
+      pull_request: pr,
+    })
+    assert.equal(result.status, 202)
+  }
+  const checks = []
+  const client = async () => async (path, method, data) => {
+    if (path.startsWith('/pulls?')) return [pr]
+    if (path === '/pulls/42') return pr
+    if (path.startsWith('/pulls/42/files?'))
+      return [
+        {
+          filename: 'cart.js',
+          status: 'added',
+          additions: 1,
+          deletions: 0,
+          patch: '@@ -0,0 +1 @@\n+const total = Math.round(price - discount)',
+        },
+      ]
+    if (path === '/issues/1')
+      return { number: 1, state: 'open', title: 'Round the total after discounts' }
+    if (path === '/check-runs') return { id: checks.push(data) }
+    if (method === 'PATCH') return Object.assign(checks.at(-1), data)
+    throw Error(path)
+  }
+  const check = async (expected) => {
+    const before = checks.length
+    await db.all("update jobs set due=now() where repo='8'")
+    await runOne(db, client)
+    assert.deepEqual(await db.all("select error from jobs where repo='8'"), [])
+    assert.ok(checks.length > before)
+    assert.equal(checks.at(-1).head_sha, pr.head.sha)
+    assert.equal(checks.at(-1).conclusion, expected)
+  }
+  const approval = async () => {
+    const inbox = await (await read('/api/repos/8', reviewer)).json()
+    assert.equal(inbox.reviewOnly, true)
+    assert.equal(inbox.agents, undefined)
+    assert.equal(inbox.pulls[0].sha, pr.head.sha)
+    return { digest: inbox.pulls[0].detail.digest, note: 'Checked that rounding follows the discount.' }
+  }
+  await send('opened')
+  await check('failure')
+  const review = 'reviews/42/confirm'
+  const old = await approval()
+  await post(owner, review, old, 403)
+  await post(reviewer, review, old)
+  await check('success')
+  pr.head.sha = 'c'.repeat(40)
+  await send('synchronize')
+  await check('failure')
+  await post(reviewer, review, old, 409)
+  await post(reviewer, review, await approval())
+  await check('success')
+  const removed = await webhook('installation_repositories', {
+    action: 'removed',
+    installation: { id: 40 },
+    repositories_removed: [repository],
+  })
+  assert.equal(removed.status, 202)
+  for (const sid of [owner, reviewer]) assert.equal((await read('/api/me', sid)).status, 401)
+  Object.assign(fake.admin, { login: 'sam', id: 21 })
+  fake.role = { admin: true }
+  const fresh = await login()
+  await post(fresh, 'connect', { verifier: 'core' })
+  for (const key of [blue, gold]) assert.equal((await reserve(key, 1)).status, 401)
+  const clean = await (await read('/api/repos/8', fresh)).json()
+  assert.deepEqual(clean.agents, [])
+  assert.deepEqual(clean.pulls, [])
+  assert.equal(clean.repo.team_reviews, false)
+  assert.ok(await db.one("select 1 from workspace_history where repo='8' and kind='pulls'"))
 })
 
 test('repository removal during sign-in rejects stale permissions even before the first connection', async (t) => {
