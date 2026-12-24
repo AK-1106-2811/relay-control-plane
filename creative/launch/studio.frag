@@ -13,6 +13,10 @@ float box(vec3 p,vec3 b,float r){
 vec2 add(vec2 a,float d,float mat){return d<a.x?vec2(d,mat):a;}
 vec2 scene(vec3 p){
  vec3 q=p;
+ if(kind==6){
+   // The status light also serves as the baton in the handoff.
+   return vec2(length(p)-.95,1.);
+ }
  if(kind==2){
    q.xy=mat2(.9,-.436,.436,.9)*q.xy;
    q.x=abs(q.x+join);
@@ -91,6 +95,8 @@ void main(){
  float f=pow(1.-clamp(dot(-rd,n),0.,1.),3.);
  float l=dot(N,normalize(vec3(-.54,.83,.52)));
  vec3 base=kind==0?vec3(.032,.365,1.):vec3(1.,.56,.026);
+ if(kind==5)base=vec3(.05,.86,.58);
+ if(kind==6)base=vec3(.052,.81,.22);
  if(h.y==4.||h.y==2.)base=vec3(.334,.221,.99);
  vec3 col=base*(.87+.23*l+.14*N.y)+.08*env(R);
  float gloss=pow(max(0.,dot(R,normalize(vec3(-.61,.57,.62)))),46.);

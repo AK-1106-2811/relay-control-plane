@@ -258,32 +258,32 @@ def frame(sec):
         plane('qr',960,807,.90,E(21.26,21.86))
         plane('try',960,970,1.1,E(21.41,21.92))
     # Motion blur for rapid rack and push moves. Integrate a 160 degree shutter.
-def photograph(sec):
-    fast=any(a<=sec<=b for a,b in [(0,.69),(1.22,2.07),(4.63,5.34),(6.4,7.66),(8.2,10.0),(12.62,14.62),(15.32,16.69),(17.82,18.6),(20.06,21.86)])
+def photograph(sec, shoot=frame, moves=None):
+    fast=any(a<=sec<=b for a,b in (moves or [(0,.69),(1.22,2.07),(4.63,5.34),(6.4,7.66),(8.2,10.0),(12.62,14.62),(15.32,16.69),(17.82,18.6),(20.06,21.86)]))
     samples=4 if fast and not preview else 1
     for j in range(samples):
         target.use()
-        frame(max(0,sec+((j+.5)/samples-.5)*.45/60))
+        shoot(max(0,sec+((j+.5)/samples-.5)*.45/60))
         final.use()
         scene_tex.use()
         draw(exposure,960,540,1920,1080,weight=1/(j+1))
     return final.read(components=4,alignment=1)
-def main():
+def main(shoot=frame, moves=None, work=tmp, name='Relay-Once', proof_times=None, duration=25):
     if 'stills' in sys.argv:
         moments=[.14,.88,1.64,2.36,3.16,4.16,5.26,6.12,6.94,7.69,8.95,9.89,11.27,12.51,13.56,14.18,14.85,15.78,16.77,17.67,19.47,20.60,21.78,24.15]
         board=Image.new('RGB',(4*448,6*252))
-        for j,sec in enumerate(moments):
-            im=Image.frombytes('RGBA',final.size,photograph(sec))
+        for j,sec in enumerate(proof_times or moments):
+            im=Image.frombytes('RGBA',final.size,photograph(sec,shoot,moves))
             board.paste(im.resize((448,252),Image.Resampling.LANCZOS),(j%4*448,j//4*252))
-        board.save(tmp/'proof.jpg',quality=94)
+        board.save(work/'proof.jpg',quality=94)
         return
     fps=30 if preview else 60
-    out=tmp/'draft.mp4' if preview else delivery/'Relay-Once.mp4'
-    cmd=[imageio_ffmpeg.get_ffmpeg_exe(),'-v','error','-y','-f','rawvideo','-pixel_format','rgba','-video_size',f'{final.width}x{final.height}','-framerate',str(fps),'-i','-','-i',str(tmp/'mix.wav'),'-vf','scale='+('960:540' if preview else '1920:1080')+':flags=lanczos:out_color_matrix=bt709:out_range=tv,format=yuv420p','-c:v','libx264','-preset','veryfast' if preview else 'fast','-crf','18' if preview else '15','-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709','-c:a','aac','-b:a','256k','-movflags','+faststart',str(out)]
+    out=work/'draft.mp4' if preview else delivery/(name+'.mp4')
+    cmd=[imageio_ffmpeg.get_ffmpeg_exe(),'-v','error','-y','-f','rawvideo','-pixel_format','rgba','-video_size',f'{final.width}x{final.height}','-framerate',str(fps),'-i','-','-i',str(work/'mix.wav'),'-vf','scale='+('960:540' if preview else '1920:1080')+':flags=lanczos:out_color_matrix=bt709:out_range=tv,format=yuv420p','-c:v','libx264','-preset','veryfast' if preview else 'fast','-crf','18' if preview else '15','-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709','-c:a','aac','-b:a','256k','-movflags','+faststart',str(out)]
     p=subprocess.Popen(cmd,stdin=subprocess.PIPE)
     start=time.time()
-    for i in range(25*fps):
-        p.stdin.write(photograph(i/fps))
+    for i in range(duration*fps):
+        p.stdin.write(photograph(i/fps,shoot,moves))
         if i%fps==0:print(i,round(time.time()-start,1),flush=True)
     p.stdin.close()
     assert p.wait()==0

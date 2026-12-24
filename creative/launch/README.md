@@ -1,5 +1,7 @@
 # Relay • Once
 
+See [In Control](In-Control.md) for the second film, which follows three agents from file reservations to a human review.
+
 A 25-second launch film for developers running several coding agents on one GitHub repository.
 
 **Run more agents. Do the work once.** One review decision can change what happens on the next run. A coupon deducted twice makes the cost visible. The viewer sees the same two files again after the reviewer links them.

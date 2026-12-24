@@ -1,0 +1,57 @@
+1
+00:00:00,130 --> 00:00:01,490
+Three coding agents.
+
+2
+00:00:01,560 --> 00:00:02,920
+One GitHub repo.
+
+3
+00:00:03,070 --> 00:00:05,700
+With Relay, agents reserve files
+before they edit.
+
+4
+00:00:05,880 --> 00:00:06,790
+File taken?
+
+5
+00:00:06,990 --> 00:00:09,220
+Relay hands it off when it’s free.
+
+6
+00:00:09,510 --> 00:00:11,700
+Two agents write the same fix?
+
+7
+00:00:11,770 --> 00:00:14,420
+Relay flags it, even in different files.
+
+8
+00:00:14,790 --> 00:00:16,580
+You choose which agent keeps going.
+
+9
+00:00:17,150 --> 00:00:18,500
+And with AI review,
+
+10
+00:00:18,640 --> 00:00:20,900
+check each change against
+the original issue.
+
+11
+00:00:21,800 --> 00:00:23,290
+You decide what ships.
+
+12
+00:00:24,510 --> 00:00:25,300
+Relay.
+
+13
+00:00:25,560 --> 00:00:26,840
+Run more agents.
+
+14
+00:00:27,100 --> 00:00:28,840
+Stay in control.
