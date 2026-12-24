@@ -1,5 +1,7 @@
 # Relay
 
+**New to this project?** [Open the codebase guide](docs/README.md) to identify the demo or hosted version, find a screen and follow a change from GitHub to a review.
+
 Relay coordinates coding agents working on a shared GitHub repository. It reserves issues and paths, compares open pull requests, and lets a maintainer resolve duplicate work and prevent a repeat.
 
 For example, Blue starts fixing a cart total. Gold needs the same file. Gold can wait in line while other agents keep working. If both agents independently add the same calculation in different files, Relay flags the matching edit and links the two proposals. A reviewer decides which work to keep. Relay never merges the code.

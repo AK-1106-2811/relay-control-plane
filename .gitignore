@@ -11,6 +11,7 @@ test-results/
 Relay-login-lab.html
 tmp/
 output/
+/showcase/
 *.pem
 *.key
 *.dump
