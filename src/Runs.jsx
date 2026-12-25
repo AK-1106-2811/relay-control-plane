@@ -290,6 +290,7 @@ function Run({ r, send, busy, repo, demo }) {
 }
 export function Runs({ repo, user, runs, runProvider, mutate, busy, agents, refresh }) {
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [q, search] = useState('')
   const [filter, choose] = useState('open')
   const [confirm, confirmMode] = useState(false)
@@ -302,8 +303,20 @@ export function Runs({ repo, user, runs, runProvider, mutate, busy, agents, refr
   }, [running, refresh])
   async function send(path, data) {
     setError('')
+    setNotice('')
     try {
       const result = await mutate('/runs' + path, data)
+      if (result?.reused) {
+        search('')
+        choose('open')
+        setNotice(
+          'This assignment already exists for issue #' +
+            data.issue +
+            ' (' +
+            result.state +
+            '). No second run was created.',
+        )
+      }
       if (result?.blocked) setError(result.blocked)
       return result
     } catch (e) {
@@ -398,6 +411,7 @@ export function Runs({ repo, user, runs, runProvider, mutate, busy, agents, refr
         </select>
       </div>
       {error && <p role="alert">{error}</p>}
+      {notice && <p role="status">{notice}</p>}
       {!visible.length && <p>No matching runs. Use All to include recently closed work.</p>}
       {visible.map((r) => (
         <Run key={r.id} r={r} {...{ send, busy, repo, demo: user.demo }} />

@@ -112,6 +112,22 @@ test('mixed repositories isolate forks, retain agent controls and require indepe
   }
   denied = undefined
   const mixed = await run()
+  // Two different people can confirm separate changes in the same pending
+  // refresh. No self-approval or second decision on a single change.
+  await sign(mixed[1], '9')
+  await assert.rejects(sign(mixed[1], '10'), { status: 409 })
+  await assert.rejects(sign(mixed[2], '3'), { status: 403 })
+  await sign(mixed[2], '10')
+  const approved = await run()
+  assert.equal(approved[1].status, 'Verified')
+  assert.equal(approved[2].status, 'Verified')
+  await setPolicy(true)
+  await run()
+  await sign(mixed[1], '9')
+  await enqueue(db, id, 'sync', { force: true })
+  await assert.rejects(sign(mixed[2], '10'), { status: 409 })
+  await setPolicy(true)
+  await run()
   assert.deepEqual(
     mixed.map((p) => p.status),
     ['Verified', 'Needs review', 'Needs review', 'Blocked'],
@@ -162,6 +178,22 @@ test('mixed repositories isolate forks, retain agent controls and require indepe
   const incomplete = await run()
   assert.equal(incomplete[0].status, 'Needs review')
   assert.equal(incomplete[2].detail.signable, undefined)
+  await db.tx((tx) => setVerifier(tx, id, { verifier: 'core', readyOnly: true }, 'sam'))
+  prs[2].draft = true
+  const delayed = await run()
+  assert.equal(delayed[2].status, 'Blocked')
+  await sign(delayed[0], '10')
+  assert.equal((await run())[0].status, 'Verified')
+  prs[2].head.sha = 'unfinished'
+  assert.equal((await run())[0].status, 'Verified')
+  prs[2].draft = false
+  const reopened = await run()
+  assert.equal(reopened[0].status, 'Needs review')
+  assert.equal(reopened[0].detail.signable, false)
+  await assert.rejects(sign(delayed[0], '10'), { status: 409 })
+  await db.tx((tx) =>
+    setVerifier(tx, id, { verifier: 'model', providerId: provider().id, readyOnly: false }, 'sam'),
+  )
   files[2] = file('tax.js', 'Private change')
   await db.tx((tx) => release(tx, id, lease.id))
   prs[0].head.sha = 'expired'

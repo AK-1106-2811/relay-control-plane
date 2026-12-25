@@ -45,6 +45,16 @@ export async function submit(t, repo, agent, body, actor, config) {
     [repo, z.uuid().parse(agent)],
   )
   if (!a) fail(409, 'Choose an active agent.')
+  // The repository row lock serializes retries even across API workers.
+  // A new agent, provider or plan is a different assignment.
+  const existing = await t.one(
+    `select r.id,r.state ${join} where r.repo=$1 and r.agent=$2 and r.issue=$3
+     and r.goal=$4 and r.plan=$5 and r.outcome=$6 and r.provider=$7
+     and r.paths @> $8::text[] and r.paths <@ $8::text[] and ${current} and ${active}
+     order by r.created desc limit 1`,
+    [repo, agent, data.issue, data.goal, data.plan, data.outcome, config.label, data.paths],
+  )
+  if (existing) return { ...existing, reused: true }
   const count = await t.one(
     `select count(*) as n,count(*) filter(where agent=$2 and state='requested') as pending from controlled_runs r where repo=$1 and ${current}`,
     [repo, agent],

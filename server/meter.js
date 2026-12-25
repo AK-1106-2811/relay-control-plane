@@ -48,7 +48,7 @@ export async function subscription(db, repo, userId) {
 }
 export async function usage(db, repo) {
   const days = await db.all(
-    `select to_char(day,'YYYY-MM-DD') as day,calls,day=(now() at time zone 'UTC')::date as today
+    `select to_char(day,'YYYY-MM-DD') as day,calls,measured,input_tokens,output_tokens,day=(now() at time zone 'UTC')::date as today
     from usage_daily where repo=$1 and day>=(now() at time zone 'UTC')::date-6 order by day desc`,
     [repo.id],
   )
@@ -86,7 +86,7 @@ export async function reserveCall(db, id, providerId, write = db.tx) {
       max &&
       (await tx.one(
         `insert into usage_daily(repo,day,calls) values($1,(now() at time zone 'UTC')::date,1)
-      on conflict(repo,day) do update set calls=usage_daily.calls+1 where usage_daily.calls<$2 returning calls`,
+      on conflict(repo,day) do update set calls=usage_daily.calls+1 where usage_daily.calls<$2 returning to_char(day,'YYYY-MM-DD') as day`,
         [id, max],
       ))
     if (!granted) {
@@ -94,5 +94,19 @@ export async function reserveCall(db, id, providerId, write = db.tx) {
       midnight.setUTCHours(24, 0, 0, 0)
       exhausted('Daily model limit reached', midnight)
     }
+    return granted.day
   })
+}
+
+// Only the provider envelope can supply counts. Unknown usage is never
+// extrapolated from payload bytes or estimated from the model's answer.
+export async function recordTokens(tx, repo, day, usage) {
+  const input = usage?.prompt_tokens,
+    output = usage?.completion_tokens
+  if (![input, output].every((n) => Number.isInteger(n) && n >= 0 && n <= 2147483647)) return
+  await tx.all(
+    `update usage_daily set measured=measured+1, input_tokens=input_tokens+$3,
+ output_tokens=output_tokens+$4 where repo=$1 and day=$2 and measured<calls`,
+    [repo, day, input, output],
+  )
 }

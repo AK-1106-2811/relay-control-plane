@@ -235,7 +235,7 @@ export function application(
     if (req.repo.role === 'reviewer') {
       const { id, installation } = req.repo
       const repo = await db.one(
-        'select id,name,verifier,mixed,independent_review from repos where id=$1 and installation=$2 and team_reviews and not disabled',
+        'select id,name,verifier,mixed,ready_only,independent_review from repos where id=$1 and installation=$2 and team_reviews and not disabled',
         [id, installation],
       )
       if (!repo || !req.user.userId || req.user.practice) fail(403, 'Team review is unavailable.')

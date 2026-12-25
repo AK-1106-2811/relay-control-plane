@@ -89,7 +89,15 @@ export const policyBody = (verifier, provider, mixed) =>
 export function VerifySettings(props) {
   return (
     <>
-      <MethodSettings key={props.repo.verifier + props.repo.provider_id + props.repo.mixed} {...props} />
+      <MethodSettings
+        key={JSON.stringify([
+          props.repo.verifier,
+          props.repo.provider_id,
+          props.repo.mixed,
+          props.repo.ready_only,
+        ])}
+        {...props}
+      />
       <TeamSettings
         key={String(props.repo.team_reviews) + String(props.repo.independent_review)}
         {...props}
@@ -101,6 +109,7 @@ function MethodSettings({ repo, provider, mutate, busy, setToast, billing, publi
   const changed = repo.verifier === 'model' && (!provider || repo.provider_id !== provider.id)
   const [value, set] = useState(changed ? 'core' : repo.verifier)
   const [mixed, setMixed] = useState(repo.mixed)
+  const [readyOnly, defer] = useState(Boolean(repo.ready_only))
   return (
     <section className="panel pad stack">
       <h2>Repository verification</h2>
@@ -118,17 +127,33 @@ function MethodSettings({ repo, provider, mutate, busy, setToast, billing, publi
         mixed={mixed}
         onMixed={setMixed}
       />
+      <div className="contribution-option">
+        <label className="check">
+          <input type="checkbox" checked={readyOnly} onChange={(e) => defer(e.target.checked)} />
+          Compare drafts only when ready
+        </label>
+        <p>
+          Drafts stay blocked. Editing one won’t restart other reviews or send its patch to AI. Conflicts
+          with that draft can go unnoticed until it’s marked ready, when Relay rechecks the group.
+        </p>
+      </div>
       <p>
         Changing how Relay reviews this repository clears existing confirmations and rechecks open pull
         requests.
       </p>
       <button
         className="btn primary"
-        disabled={busy || (!changed && value === repo.verifier && mixed === repo.mixed)}
+        disabled={
+          busy ||
+          (!changed &&
+            value === repo.verifier &&
+            mixed === repo.mixed &&
+            readyOnly === Boolean(repo.ready_only))
+        }
         onClick={() =>
           mutate(
             '/verifier',
-            policyBody(value, provider, mixed),
+            { ...policyBody(value, provider, mixed), readyOnly },
             'Review method saved. Rechecking open changes.',
           ).catch((e) => setToast(e.message))
         }
@@ -378,6 +403,11 @@ export function ReviewActions({ pull, repo, user, busy, change, setToast, review
       )}
       {d.confirming && (
         <p className="review-proof">Confirmation recorded. Waiting for Relay to recheck the revision.</p>
+      )}
+      {repo.ready_only && (
+        <p className="review-proof">
+          Only proposals marked ready are compared. Drafts stay blocked until ready.
+        </p>
       )}
       {d.requesting && (
         <p className="review-proof">Changes requested. Relay is rechecking the revision.</p>

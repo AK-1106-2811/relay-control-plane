@@ -4,7 +4,9 @@ import { connect, enqueue } from './database.js'
 import { register } from '../server/github.js'
 import { addAgent, reserve } from '../server/leases.js'
 import { runOne } from '../server/worker.js'
-import { preflight } from '../server/verify.js'
+import { preflight, audit } from '../server/verify.js'
+import { provider } from '../server/core.js'
+import { usage } from '../server/meter.js'
 import { prepare, plan, loadPatch, review } from '../server/review.js'
 
 let db
@@ -48,6 +50,53 @@ before(async () => {
 })
 after(async () => {
   await db?.close()
+})
+
+test('token totals use provider metadata once per completed review, with explicit missing coverage', async (t) => {
+  for (const [key, value] of Object.entries({
+    MODEL_URL: 'https://example.invalid/chat',
+    MODEL_KEY: 'fixture',
+    MODEL_NAME: 'fixture',
+  })) {
+    const old = process.env[key]
+    t.after(() => {
+      if (old === undefined) delete process.env[key]
+      else process.env[key] = old
+    })
+    process.env[key] = value
+  }
+  await db.all("insert into repos(id,name,verifier,provider_id) values('90','team/meter','model',$1)", [
+    provider().id,
+  ])
+  const counts = [
+    { prompt_tokens: 200, completion_tokens: 10 },
+    undefined,
+    { prompt_tokens: -1, completion_tokens: 3 },
+    { prompt_tokens: 12, completion_tokens: 4 },
+  ]
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      usage: counts.shift(),
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              spec: 'pass',
+              reason: 'Fine',
+              peers: [],
+              usage: { prompt_tokens: 999 },
+            }),
+          },
+        },
+      ],
+    }),
+  )
+  for (const n of [1, 1, 2, 3, 4]) await audit(db, '90', { target: n, peers: [] })
+  const total = await usage(db, { id: '90' })
+  assert.equal(total.calls, 4)
+  assert.equal(total.days[0].measured, 2)
+  assert.equal(+total.days[0].input_tokens, 212)
+  assert.equal(+total.days[0].output_tokens, 14)
 })
 
 test('an oversized PR cannot spend the next PR’s byte budget, even in reversed order', async (t) => {

@@ -2,7 +2,9 @@
 
 ## Who would use this first?
 
-Relay is for small GitHub teams running two or more coding agents in the same repository. The first users are maintainers who can install a GitHub App, control their runners and have already spent time reconciling competing fixes. A teammate with write access can help review proposals when an administrator enables team access.
+Start with a maintainer running two or more coding sessions in one tested repository. One developer using the same tool twice qualifies. Look for teams who can point to a recent broken combination or repeated review costs. Start with the [local trial](docs/team-pilot.md) on branches they already have. Keep the GitHub App, reservations and managed assignments optional for this first experiment.
+
+The immediate question is whether Relay can identify the pair that needs attention earlier and reduce repeated review work without hiding failures. Pause expansion of managed execution until a team measures that benefit. The local comparison is a diagnostic tool. It does not publish GitHub checks or issue instructions to running agents.
 
 ## How a working day looks
 

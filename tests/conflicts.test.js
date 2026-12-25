@@ -48,6 +48,22 @@ test('retry brake counts distinct revisions and ignores repeated callbacks', asy
   const l = (await snapshot(db, 'demo')).leases[0]
   const fail = (sha) =>
     recordReview(db, 'demo', { head: { ref: l.branch, sha }, number: 301 }, l, 'Spec drift')
+  for (const sha of ['d1', 'd2', 'd3'])
+    await recordReview(
+      db,
+      'demo',
+      { head: { ref: l.branch, sha }, number: 301, draft: true },
+      l,
+      'Blocked',
+    )
+  await fail('early')
+  await recordReview(
+    db,
+    'demo',
+    { head: { ref: l.branch, sha: 'pending' }, number: 301 },
+    l,
+    'Needs review',
+  )
   for (const sha of ['one', 'one', 'one', 'two']) await fail(sha)
   assert.equal((await snapshot(db, 'demo')).holds.length, 0)
   await fail('three')

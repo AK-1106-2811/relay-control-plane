@@ -168,6 +168,8 @@ export function Billing(props) {
     Number(limit) >= 0 &&
     Number(limit) <= usage.maximum
   if (!user.provider && !plan && !usage.days.length) return null
+  const sum = (key) => usage.days.reduce((n, d) => n + Number(d[key] ?? 0), 0).toLocaleString()
+  const measured = usage.days.some((d) => d.measured > 0)
   return (
     <>
       {plan && <Subscription {...props} />}
@@ -175,8 +177,23 @@ export function Billing(props) {
         <h2>AI usage and limits</h2>
         <UsageBar label="Today · UTC" calls={usage.calls} limit={usage.limit} />
         <p>
-          {usage.days.reduce((n, d) => n + d.calls, 0).toLocaleString()} requests in the last 7 days.
-          Failed attempts count. Local checks and cached results use no requests.
+          {sum('calls')} requests in the last 7 days. Failed attempts count. Local checks and cached
+          results use no requests.
+        </p>
+        <p>
+          {measured ? (
+            <>
+              <strong>
+                {sum('input_tokens')} input · {sum('output_tokens')} output tokens
+              </strong>
+              <br />
+              Provider counts available for {sum('measured')} of {sum('calls')} review requests in the
+              last 7 days.
+            </>
+          ) : (
+            'No provider token counts available for reviews in the last 7 days.'
+          )}{' '}
+          Excludes coding runs and unreported usage.
         </p>
         <label>
           Daily AI request limit

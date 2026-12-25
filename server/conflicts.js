@@ -95,7 +95,14 @@ export async function removeRule(db, id, rule, actor) {
 }
 // Count distinct failing commits. Webhook retries and verifier outages never count.
 export async function recordReview(db, id, pr, lease, status) {
-  if (!lease || !['Overlap', 'Spec drift', 'Blocked', 'Verified'].includes(status)) return
+  if (!lease) return
+  // Iterating on a draft is expected. Pending reviews also interrupt a
+  // sequence of failures. Never silently remove a maintainer's existing hold.
+  if (pr.draft || status === 'Needs review' || status === 'Changes requested') {
+    await db.all('delete from strikes where repo=$1 and num=$2', [id, pr.number])
+    return
+  }
+  if (!['Overlap', 'Spec drift', 'Blocked', 'Verified'].includes(status)) return
   const counter = await db.one(
     `insert into strikes(repo,num,sha,status,count) values($1,$2,$3,$4,1)
  on conflict(repo,num) do update set sha=$3,status=$4,count=case

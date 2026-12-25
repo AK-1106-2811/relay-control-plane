@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS reviews (
 CREATE TABLE IF NOT EXISTS usage_daily (
  repo text references repos on delete cascade, day date, calls int not null, primary key(repo,day)
 );
+ALTER TABLE usage_daily ADD COLUMN IF NOT EXISTS measured int not null default 0;
+ALTER TABLE usage_daily ADD COLUMN IF NOT EXISTS input_tokens bigint not null default 0;
+ALTER TABLE usage_daily ADD COLUMN IF NOT EXISTS output_tokens bigint not null default 0;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS model_limit int CHECK(model_limit>=0);
 CREATE TABLE IF NOT EXISTS subscriptions (
  id uuid primary key, repo text not null references repos, installation text not null,
@@ -121,6 +124,7 @@ ALTER TABLE repos ADD COLUMN IF NOT EXISTS team_reviews boolean not null default
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS review_enabled_at timestamptz;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS independent_review boolean not null default false;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS mixed boolean not null default false;
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS ready_only boolean not null default false;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS disconnected_at timestamptz;
 CREATE INDEX IF NOT EXISTS disconnected_repos ON repos(disconnected_at) WHERE disabled;
 -- Operator-only history, isolated from the live workspace even on same-install reconnects.

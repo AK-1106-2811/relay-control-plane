@@ -56,6 +56,21 @@ async function setup(t, model) {
   }
   return { db, blue, gold, api, act, row, until }
 }
+test('concurrent identical requests reuse one active assignment, preserving agent and plan boundaries', async (t) => {
+  const { api, blue, gold, act } = await setup(t)
+  const task = { ...assignment, paths: ['a.js', 'b.js'] }
+  const submit = (agent = blue, body = task) => api('/runs', body, 200, agent.key)
+  const replies = await Promise.all([submit(), submit(blue, { ...task, paths: ['b.js', 'a.js'] })])
+  const { id } = replies[0]
+  assert.equal(replies[1].id, id)
+  assert.equal(replies.filter((r) => r.reused).length, 1)
+  assert.notEqual((await submit(gold)).id, id)
+  assert.notEqual((await submit(blue, { ...task, plan: 'Use a different method' })).id, id)
+  await act(id, 'approve')
+  assert.deepEqual(await submit(), { id, state: 'ready', reused: true })
+  await act(id, 'stop', { reason: 'Task superseded' })
+  assert.notEqual((await submit()).id, id)
+})
 test('intent, admin approval, exclusive reservation, managed-only policy and isolated review', async (t) => {
   const { db, blue, gold, api, act, row, until } = await setup(t)
   await api('/runs/policy', { enabled: true })

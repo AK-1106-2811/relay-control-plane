@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { hash } from './db.js'
 import { covered } from './leases.js'
-import { reserveCall } from './meter.js'
+import { reserveCall, recordTokens } from './meter.js'
 import { provider } from './core.js'
 const env = process.env
 const answer = z.object({
@@ -32,7 +32,8 @@ export async function ask(input) {
     signal: AbortSignal.timeout(60000),
   })
   if (!response.ok) throw new Error('Verifier HTTP ' + response.status)
-  return JSON.parse((await response.json()).choices[0].message.content)
+  const body = await response.json()
+  return { answer: JSON.parse(body.choices[0].message.content), usage: body.usage }
 }
 export function evaluate(raw, peers) {
   const result = answer.parse(raw)
@@ -105,15 +106,17 @@ export async function audit(db, repo, input, model = ask, revision = '', write =
     [repo, digest],
   )
   if (cached) return cached.result
-  await reserveCall(db, repo, model === ask ? (provider()?.id ?? null) : undefined, write)
-  const result = evaluate(await model(input), input.peers)
-  await write((t) =>
-    t.all(
+  const day = await reserveCall(db, repo, model === ask ? (provider()?.id ?? null) : undefined, write)
+  const reply = await model(input)
+  const result = evaluate(model === ask ? reply.answer : reply, input.peers)
+  await write(async (t) => {
+    if (model === ask) await recordTokens(t, repo, day, reply.usage)
+    await t.all(
       `insert into reviews(repo,digest,result) values($1,$2,$3)
     on conflict(repo,digest) do update set result=excluded.result, at=now() where reviews.at<=now()-interval '30 days'`,
       [repo, digest, JSON.stringify(result)],
-    ),
-  )
+    )
+  })
   return result
 }
 export function complete(files, count) {

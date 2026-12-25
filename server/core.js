@@ -18,24 +18,27 @@ export function engine(repo) {
   return repo.verifier || 'core'
 }
 export async function setVerifier(db, id, input, actor) {
-  const { verifier, providerId, mixed } = z
+  const { verifier, providerId, mixed, readyOnly } = z
     .object({
       verifier: z.enum(['core', 'model']),
       providerId: z.string().optional(),
       mixed: z.boolean().optional(),
+      readyOnly: z.boolean().optional(),
     })
     .strict()
     .parse(input)
   const current = await lock(db, id)
   const allow = mixed ?? current.mixed
+  const defer = readyOnly ?? current.ready_only
   const remote = verifier === 'model'
   if (remote && (!providerId || providerId !== provider()?.id))
     fail(409, 'No matching model provider. Reload and review the available provider.')
-  await db.all('update repos set verifier=$2,provider_id=$3,mixed=$4 where id=$1', [
+  await db.all('update repos set verifier=$2,provider_id=$3,mixed=$4,ready_only=$5 where id=$1', [
     id,
     verifier,
     remote ? providerId : null,
     allow,
+    defer,
   ])
   await db.all('delete from attestations where repo=$1', [id])
   await log(
@@ -45,7 +48,8 @@ export async function setVerifier(db, id, input, actor) {
     actor +
       ' selected ' +
       (remote ? 'AI review via ' + provider().origin : 'local review') +
-      (allow ? ' with independent review for unreserved changes' : ' for reserved branches only'),
+      (allow ? ' with independent review for unreserved changes' : ' for reserved branches only') +
+      (defer ? ' · Compare when ready' : ' · Include drafts in comparisons'),
   )
   await enqueue(db, id, 'sync', { force: true })
 }
@@ -242,12 +246,13 @@ export async function attest(
     (!userId || !p.detail.author || p.detail.author === String(userId))
   )
     fail(403, 'An independent reviewer is required for this pull request.')
-  if (
-    await db.one(
-      'select 1 from jobs where repo=$1 and target=$2 and (owner is not null or attempts=0)',
-      [id, 'sync'],
-    )
+  // Other decisions may share one unclaimed refresh. A webhook, policy
+  // change, retry or active worker must never be mistaken for that refresh.
+  const pending = await db.one(
+    "select owner,attempts,payload from jobs where repo=$1 and target='sync' for update",
+    [id],
   )
+  if (pending && (pending.owner || pending.attempts || !pending.payload?.decisionsOnly))
     fail(409, 'A review is pending. Wait for the latest result.')
   if (requestChanges) {
     if (!userId || !p.sha) fail(403, 'Sign in again to request changes.')
@@ -266,7 +271,7 @@ export async function attest(
       'review',
       actor + ' requested changes on #' + p.num + ' at ' + p.sha.slice(0, 12) + '.',
     )
-    return enqueue(db, id)
+    return enqueue(db, id, 'sync', { decisionsOnly: true })
   }
   await db.all(
     'insert into attestations(repo,num,digest,actor,note,actor_id) values($1,$2,$3,$4,$5,$6)',
@@ -283,7 +288,7 @@ export async function attest(
     `update pulls set detail=detail || '{"confirming":true}'::jsonb where repo=$1 and num=$2`,
     [id, p.num],
   )
-  await enqueue(db, id)
+  await enqueue(db, id, 'sync', { decisionsOnly: true })
 }
 
 export async function withdrawRequest(db, id, num, input, actor, { userId, reviewer = false }) {

@@ -230,7 +230,7 @@ async function disconnect(db, repo) {
   const args = [repo.id]
   await db.all(
     `update repos set disabled=true,disconnected_at=coalesce(disconnected_at,now()),
-    verifier=null,provider_id=null,team_reviews=false,independent_review=false,mixed=false,version=version+1 where id=$1`,
+    verifier=null,provider_id=null,team_reviews=false,independent_review=false,mixed=false,ready_only=false,version=version+1 where id=$1`,
     args,
   )
   await db.all('update agents set revoked=true,secret=null where repo=$1', args)

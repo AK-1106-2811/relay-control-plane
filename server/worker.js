@@ -232,8 +232,10 @@ async function assertIssue(call, x) {
   )
     throw Object.assign(new Error('Issue changed'), { stale: true })
 }
-function scopeFor(x, all, mode) {
-  const peers = all.filter((peer) => peer !== x)
+function scopeFor(x, all, mode, readyOnly) {
+  // Drafts still have a failing check and participate in shared-SHA checks.
+  // The same comparison set is used at review time and in the merge queue.
+  const peers = all.filter((peer) => peer !== x && !(readyOnly && peer.pr.draft === true))
   if (mode === 'model') {
     const local = plan(x, peers, true)
     const remote = plan(
@@ -248,7 +250,7 @@ function scopeFor(x, all, mode) {
 function assessment(x, all, repo, model) {
   const block = preflight(x, all)
   const mode = x.contribution ? 'contribution' : model && !repo.verifier ? 'custom' : engine(repo)
-  const scope = scopeFor(x, all, mode)
+  const scope = scopeFor(x, all, mode, repo.ready_only)
   const digest = fingerprint([
     'gate-v2',
     repo.id,
@@ -257,6 +259,7 @@ function assessment(x, all, repo, model) {
     repo.provider_id,
     repo.team_reviews,
     repo.mixed,
+    ...(repo.ready_only ? ['compare-when-ready'] : []),
     mode === 'model' ? repo.plan?.active : null,
     x.reserved,
     x.pr.user?.id,
@@ -398,7 +401,11 @@ export async function sync(db, j, repo, call, model) {
               j,
               repo,
               x,
-              { scope: scopeFor(x, all, item.mode), digest: detail.digest, mode: item.mode },
+              {
+                scope: scopeFor(x, all, item.mode, repo.ready_only),
+                digest: detail.digest,
+                mode: item.mode,
+              },
               model,
             )
     } catch (e) {

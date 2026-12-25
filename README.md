@@ -2,7 +2,15 @@
 
 **New to this project?** [Open the codebase guide](docs/README.md) to identify the demo or hosted version, find a screen and follow a change from GitHub to a review.
 
-Relay coordinates coding agents working on a shared GitHub repository. It reserves issues and paths, compares open pull requests, and lets a maintainer resolve duplicate work and prevent a repeat.
+Relay helps a maintainer find changes that break each other and cut repeated AI reviews while several coding agents share a repository. Try the [local branch comparison and scripted team pilot](docs/team-pilot.md) without connecting GitHub or buying model access.
+
+## Start with evidence
+
+Run `npm run pilot` to replay twelve review decisions and one changing draft with simulated agents, GitHub and AI replies. Run `npm run pilot -- 12 --strict` for the default comparison policy. Run `node --test tests/compare.test.js` to reproduce a clean Git merge that applies a discount twice. These trials use disposable data.
+
+On a connected project, **Settings → Repository verification → Compare drafts only when ready** keeps drafts blocked and defers comparing them until they are ready. Leave it off for early warnings. Saving a policy change clears existing approvals. A new ready proposal or an edit to a ready proposal still triggers fresh review. Separate reviewers can submit decisions together before the worker starts, with a full recheck before publication. **AI usage and limits** shows provider-reported review tokens and how many requests included counts.
+
+## Coordinate work
 
 For example, Blue starts fixing a cart total. Gold needs the same file. Gold can wait in line while other agents keep working. If both agents independently add the same calculation in different files, Relay flags the matching edit and links the two proposals. A reviewer decides which work to keep. Relay never merges the code.
 
