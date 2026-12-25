@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 const { RELAY_TOKEN, RELAY_URL = 'http://127.0.0.1:4310' } = process.env
 const [action, ...args] = process.argv.slice(2)
@@ -9,8 +10,8 @@ async function call(op, input = {}) {
   if (!RELAY_TOKEN) throw Error('Set RELAY_TOKEN to the agent key')
   const { id: requestedId, ...body } = input
   const id = typeof requestedId === 'string' ? requestedId.toLowerCase() : undefined
-  const list = op === 'list' || op === 'status',
-    create = op === 'reserve'
+  const list = op === 'list' || op === 'status' || op === 'run_status',
+    create = op === 'reserve' || op === 'request_run'
   if (
     !create &&
     !list &&
@@ -18,7 +19,16 @@ async function call(op, input = {}) {
   )
     throw Error('Expected a lease UUID')
   const path = list || create ? '' : '/' + id + '/' + op
-  const res = await fetch(url.origin + (op === 'status' ? '/v1/status' : '/v1/leases' + path), {
+  if (op === 'run_status' && !/^[0-9a-f-]{36}$/.test(id)) throw Error('Expected a run UUID')
+  const route =
+    op === 'run_status'
+      ? '/v1/runs/' + id
+      : op === 'request_run'
+        ? '/v1/runs'
+        : op === 'status'
+          ? '/v1/status'
+          : '/v1/leases' + path
+  const res = await fetch(url.origin + route, {
     method: list ? 'GET' : 'POST',
     redirect: 'error',
     headers: { authorization: 'Bearer ' + RELAY_TOKEN, 'content-type': 'application/json' },
@@ -52,6 +62,24 @@ async function call(op, input = {}) {
 const id = { type: 'string', description: 'Lease UUID' }
 const ttl = { type: 'integer', minimum: 5, maximum: 1440, description: 'Minutes from now' }
 const tools = [
+  [
+    'request_run',
+    'Request an isolated managed draft. Only Relay executes this assignment. Do not edit locally.',
+    {
+      issue: { type: 'integer', minimum: 1 },
+      goal: { type: 'string' },
+      plan: { type: 'string' },
+      outcome: { type: 'string' },
+      paths: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 6 },
+    },
+    ['issue', 'goal', 'plan', 'outcome', 'paths'],
+  ],
+  [
+    'run_status',
+    'Read a managed run decision. This never grants local edit permission.',
+    { id: { type: 'string', description: 'Managed run UUID' } },
+    ['id'],
+  ],
   [
     'status',
     'Read coordination decisions before editing. Obey STOP and WAIT. After stopping, acknowledge the pause with relay_ack.',
@@ -154,7 +182,13 @@ async function mcp() {
 }
 try {
   if (action === 'mcp') await mcp()
-  else if (
+  else if (action === 'request-run' || action === 'run-status') {
+    const result =
+      action === 'request-run'
+        ? await call('request_run', JSON.parse(await readFile(args[0], 'utf8')))
+        : await call('run_status', { id: args[0] })
+    console.log(JSON.stringify(result, null, 2))
+  } else if (
     ['reserve', 'list', 'status', 'renew', 'release', 'cancel', 'ack', 'check'].includes(action)
   ) {
     const input =
@@ -177,7 +211,7 @@ try {
     if (result.waiting) process.exitCode = 4
   } else {
     console.error(
-      'Usage: node bin/relay.js reserve ISSUE PATH... | list | status | check UUID BRANCH FILE... | ack UUID PAUSE_ID | cancel UUID | renew UUID [minutes] | release UUID | mcp',
+      'Usage: node bin/relay.js request-run INTENT.json | run-status UUID | reserve ISSUE PATH... | list | status | check UUID BRANCH FILE... | ack UUID PAUSE_ID | cancel UUID | renew UUID [minutes] | release UUID | mcp',
     )
     process.exitCode = 2
   }

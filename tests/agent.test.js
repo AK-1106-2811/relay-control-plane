@@ -35,6 +35,16 @@ test('MCP client reserves once, checks status and receives an actionable conflic
   })
   request(6, 'tools/call', check(['docs/example.md']))
   request(7, 'tools/call', check(['docs/example.md', 'extra.md']))
+  request(8, 'tools/call', {
+    name: 'relay_request_run',
+    arguments: {
+      issue: 888,
+      paths: ['cart.js'],
+      goal: 'Fix totals',
+      plan: 'Correct discount',
+      outcome: 'One discount only',
+    },
+  })
   proc.stdin.end()
   const [exit] = await end
   assert.equal(exit, 0)
@@ -42,7 +52,8 @@ test('MCP client reserves once, checks status and receives an actionable conflic
     .trim()
     .split('\n')
     .map((line) => JSON.parse(line).result)
-  assert.equal(rows[1].tools.length, 8)
+  assert.equal(rows[1].tools.length, 10)
+  assert.equal(JSON.parse(rows[7].content[0].text).state, 'requested')
   assert.ok(rows[1].tools.some((t) => t.name === 'relay_check'))
   assert.ok(rows[1].tools.some((t) => t.name === 'relay_ack'))
   assert.ok(rows[1].tools.some((t) => t.name === 'relay_cancel'))

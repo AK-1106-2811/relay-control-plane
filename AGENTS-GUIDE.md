@@ -4,6 +4,10 @@ Install Node.js 24 on the worker. The adapter in `bin/relay.js` has no package d
 
 You can also download the adapter from the agent details dialog on your trusted Relay host. In the examples below, replace `bin/relay.js` with the path where you saved it.
 
+## Managed assignments
+
+For a [managed run](docs/managed-runs.md), submit an intent with `node bin/relay.js request-run intent.json` and check `node bin/relay.js run-status RUN_UUID`. Use `relay_request_run` and `relay_run_status` in MCP clients. The host executes the approved coding request. A MANAGED assignment never authorises a local edit. The ordinary workflow below is available when managed-only policy is off.
+
 ## Temporary agents and key replacement
 
 For a short test, open **Agents → Add agent** and set **Key lifetime** to one hour. You can also choose one day, seven days or 30 days. The default is no automatic expiry. Existing keys keep working after an upgrade.

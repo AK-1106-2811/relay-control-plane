@@ -118,8 +118,9 @@ export async function revoke(db, repo, id) {
   await log(db, repo, 'agent', a.name + ' revoked and leases released')
   if (repo !== 'demo') await enqueue(db, repo)
 }
-export async function reserve(db, repo, input, owner = null, renew = null) {
+export async function reserve(db, repo, input, owner = null, renew = null, controlled = false) {
   const config = await lock(db, repo)
+  if (config.managed_only && !controlled) fail(423, 'Managed runs only. Submit an intent for approval.')
   if (config.paused) fail(423, 'New leases and renewals are paused')
   let old
   if (renew) {
@@ -128,6 +129,7 @@ export async function reserve(db, repo, input, owner = null, renew = null) {
       z.uuid().parse(renew),
     ])
     if (!old || (owner && old.agent !== owner)) fail(404, 'Lease unavailable')
+    if (old.controlled) fail(423, 'Managed reservations have a fixed deadline.')
     input = { agent: old.agent, paths: old.paths, issue: old.issue, ttl: input.ttl }
   }
   const data = spec.parse(input)
@@ -145,7 +147,7 @@ export async function reserve(db, repo, input, owner = null, renew = null) {
   if (hold) fail(423, hold.reason)
   if (data.requestKey) {
     const prior = await db.one(
-      `select *,expires>clock_timestamp() and released is null as active from leases where repo=$1 and agent=$2 and request_key=$3`,
+      `select *,expires>clock_timestamp() and released is null as active from leases where repo=$1 and agent=$2 and request_key=$3 and not controlled`,
       [repo, agent, data.requestKey],
     )
     if (prior) {
@@ -300,6 +302,8 @@ export async function cancelWait(db, repo, id, owner = null) {
 }
 
 export async function promoteDue(db) {
+  const { sweepRuns } = await import('./runs.js')
+  await sweepRuns(db)
   const rows = await db.all(`select repo from waitlist union
     select repo from agents where secret is not null and key_expires<=now()`)
   for (const { repo } of rows) {
@@ -340,10 +344,10 @@ export async function release(db, repo, id, owner = null) {
   await lock(db, repo)
   const l = await db.one(
     `update leases set released=clock_timestamp() where id=$1 and repo=$2 and ($3::uuid is null or agent=$3)
- and released is null returning issue`,
+ and released is null and not controlled returning issue`,
     [z.uuid().parse(id), repo, owner],
   )
-  if (!l) fail(404, 'Lease unavailable')
+  if (!l) fail(404, 'Lease unavailable. End managed work from Runs.')
   await log(db, repo, 'release', 'Released lease for #' + l.issue)
   await handoff(db, repo)
 }

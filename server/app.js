@@ -1,4 +1,6 @@
 import express from 'express'
+import { runRoutes, runs, freezeRuns } from './runs.js'
+import { runtime } from './drafts.js'
 import { decide, resume, removeRule, instructions, acknowledge, checkWork } from './conflicts.js'
 import helmet from 'helmet'
 import cookieParser from 'cookie-parser'
@@ -37,6 +39,7 @@ export function application(
   receive = ingest,
   stripe = demo ? null : billingClient(),
   client = appClient,
+  runModel,
 ) {
   const app = express()
   const env = process.env
@@ -284,6 +287,10 @@ export function application(
   app.get('/api/repos/:repo', async (req, res) => {
     const data = await req.workspace(async (t) => {
       const view = await snapshot(t, req.repo.id, req.query.activity === 'latest')
+      if (!req.user.practice && !publicFree) {
+        view.runProvider = runtime(req.repo.id, demo)?.label
+        view.runs = await runs(t, req.repo.id)
+      }
       if (stripe && !req.user.practice) view.plan = await subscription(t, view.repo, req.user.userId)
       return view
     })
@@ -387,7 +394,10 @@ export function application(
     ),
   )
   app.post('/api/repos/:repo/agents/:id/revoke', async (req, res) => {
-    await req.workspace((t) => revoke(t, req.repo.id, req.params.id))
+    await req.workspace(async (t) => {
+      await revoke(t, req.repo.id, req.params.id)
+      await freezeRuns(t, req.repo.id, 'Agent revoked', req.params.id)
+    })
     res.json({ ok: true })
   })
   app.post('/api/repos/:repo/settings', async (req, res) => {
@@ -399,6 +409,7 @@ export function application(
         req.repo.id,
       ])
       await log(t, req.repo.id, 'settings', 'Lease policy updated by ' + req.user.login)
+      if (input.paused) await freezeRuns(t, req.repo.id, 'Repository paused by ' + req.user.login)
       if (!input.paused) await handoff(t, req.repo.id)
     })
     res.json({ ok: true })
@@ -412,7 +423,10 @@ export function application(
     res.json({ ok: true })
   })
   app.post('/api/repos/:repo/decisions', async (req, res) => {
-    await req.workspace((t) => decide(t, req.repo.id, req.body, req.user.login))
+    await req.workspace(async (t) => {
+      await decide(t, req.repo.id, req.body, req.user.login)
+      await freezeRuns(t, req.repo.id, 'Conflicting assignment paused', null, true)
+    })
     res.json({ ok: true })
   })
   app.post('/api/repos/:repo/resume/:num', async (req, res) => {
@@ -453,12 +467,14 @@ export function application(
       })
     next()
   })
+  if (!publicFree) runRoutes(app, db, demo, client, runModel)
   app.get('/v1/leases', async (req, res) =>
     res.json(
       await req.workspace((t) =>
-        t.all('select * from leases where agent=$1 and released is null and expires>clock_timestamp()', [
-          req.owner,
-        ]),
+        t.all(
+          'select * from leases where agent=$1 and not controlled and released is null and expires>clock_timestamp()',
+          [req.owner],
+        ),
       ),
     ),
   )

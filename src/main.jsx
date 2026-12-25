@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useContext, createContext } from 'react'
 import { createRoot } from 'react-dom/client'
+import { Runs } from './Runs.jsx'
 import {
   LayoutDashboard,
   GitPullRequest,
@@ -65,6 +66,7 @@ const nav = [
   ['Conflicts', Waypoints],
   ['File leases', LockKeyhole],
   ['Agents', Bot],
+  ['Runs', Workflow],
   ['Activity log', Activity],
   ['Settings', Settings],
   ['Quick start', BookOpen],
@@ -615,7 +617,7 @@ function Shell() {
   const attention = pulls.filter(blocked)
   const popup = (type, item) => open({ type, item })
   const pr = (item) => popup('Pull request', item)
-  const newLease = () => popup('New lease')
+  const newLease = () => (repo.managed_only ? go('Runs') : popup('New lease'))
   const values = {
     ...data,
     user,
@@ -636,13 +638,20 @@ function Shell() {
       <aside className={menu ? 'show' : ''}>
         <Logo />
         <div className="navlist">
-          {nav.slice(0, 6).map(([name, Icon]) => (
-            <button className={page === name ? 'nav active' : 'nav'} key={name} onClick={() => go(name)}>
-              <Icon />
-              {name}
-              {name === 'Pull requests' && <span className="count">{pulls.length}</span>}
-            </button>
-          ))}
+          {nav
+            .slice(0, 7)
+            .filter(([name]) => name !== 'Runs' || data.runs)
+            .map(([name, Icon]) => (
+              <button
+                className={page === name ? 'nav active' : 'nav'}
+                key={name}
+                onClick={() => go(name)}
+              >
+                <Icon />
+                {name}
+                {name === 'Pull requests' && <span className="count">{pulls.length}</span>}
+              </button>
+            ))}
         </div>
         <div className="bottom">
           {user.demo && (
@@ -657,7 +666,7 @@ function Shell() {
             </button>
           )}
           {nav
-            .slice(6)
+            .slice(7)
             .reverse()
             .map(([name, Icon]) => (
               <button
@@ -754,7 +763,7 @@ function Shell() {
               {['Overview', 'File leases'].includes(page) && (
                 <Button primary disabled={repo.paused} onClick={newLease}>
                   <Plus />
-                  New lease
+                  {repo.managed_only ? 'Manage runs' : 'New lease'}
                 </Button>
               )}
               {page === 'Agents' && (
@@ -795,6 +804,8 @@ function Shell() {
             </div>
           ) : page === 'Agents' ? (
             <Agents />
+          ) : page === 'Runs' && data.runs ? (
+            <Runs key={repo.id} {...values} />
           ) : page === 'Activity log' ? (
             <ActivityLog key={repo.id} repo={repo.id} latest={events[0]?.id} />
           ) : page === 'Settings' ? (
@@ -1301,7 +1312,7 @@ function SettingsPage() {
         </label>
         <p>
           Active leases stay valid until they expire or you release them. You can reserve work for 5
-          minutes to 24 hours.
+          minutes to 24 hours. Pausing also interrupts managed runs. Resume them individually from Runs.
         </p>
         <Button
           primary
@@ -1747,6 +1758,13 @@ function Content({ type, item }) {
     case 'Lease details': {
       const l = leases.find((l) => l.id === item.id)
       if (!l) return <p>This lease is no longer active.</p>
+      if (l.controlled)
+        return (
+          <>
+            <p>Managed assignment for #{l.issue}. Review, pause or stop this assignment from Runs.</p>
+            <Button onClick={() => go('Runs')}>Manage runs</Button>
+          </>
+        )
       return (
         <>
           <div className="between">
@@ -1888,8 +1906,8 @@ function Content({ type, item }) {
           ) : (
             <AgentSetup id={item.id} />
           )}
-          <Button primary onClick={() => popup('New lease')}>
-            Reserve files
+          <Button primary onClick={() => (repo.managed_only ? go('Runs') : popup('New lease'))}>
+            {repo.managed_only ? 'Manage runs' : 'Reserve files'}
           </Button>
         </>
       )

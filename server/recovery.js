@@ -6,6 +6,7 @@ export const recoveryTables = [
   'repos',
   'agents',
   'leases',
+  'controlled_runs',
   'waitlist',
   'pulls',
   'events',

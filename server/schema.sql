@@ -140,3 +140,21 @@ CREATE TABLE IF NOT EXISTS change_requests (
  id uuid not null unique, actor text not null, actor_id text not null, note text not null,
  created timestamptz not null default now(), primary key(repo,num)
 );
+
+-- Managed runs share the existing reservation namespace. Never expose draft
+-- contents in a lease, a routine dashboard refresh or an event message.
+ALTER TABLE repos ADD COLUMN IF NOT EXISTS managed_only boolean NOT NULL DEFAULT false;
+ALTER TABLE leases ADD COLUMN IF NOT EXISTS controlled boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS controlled_runs (
+ id uuid PRIMARY KEY, repo text NOT NULL, agent uuid NOT NULL, issue int NOT NULL,
+ paths text[] NOT NULL, goal text NOT NULL, plan text NOT NULL, outcome text NOT NULL,
+ actor text NOT NULL, state text NOT NULL CHECK (state IN
+ ('requested','ready','running','paused','review','exported','stopped','expired')),
+ lease uuid UNIQUE REFERENCES leases(id) ON DELETE CASCADE,
+ revision int NOT NULL DEFAULT 1, reason text NOT NULL, provider text NOT NULL,
+ created timestamptz NOT NULL DEFAULT clock_timestamp(), updated timestamptz NOT NULL DEFAULT clock_timestamp(),
+ base text, expected text, draft jsonb,
+ FOREIGN KEY(repo,agent) REFERENCES agents(repo,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS controlled_recent ON controlled_runs(repo,updated DESC);
+CREATE INDEX IF NOT EXISTS controlled_active ON controlled_runs(repo,state);

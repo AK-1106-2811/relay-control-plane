@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { managedMatch } from './drafts.js'
 import { recordReview } from './conflicts.js'
 import { log, hash, enqueue } from './db.js'
 import { appClient, pages } from './github.js'
@@ -168,18 +169,20 @@ async function load(db, repo, call, j) {
     const lease = fork
       ? null
       : await db.one(
-          `select l.*,a.name,(l.released is null and l.expires>clock_timestamp()) active
-  from leases l join agents a on a.id=l.agent where l.repo=$1 and l.branch=$2 and not a.revoked`,
+          `select l.*,a.name,r.state as run_state,r.expected,r.base,(l.released is null and l.expires>clock_timestamp()) active
+  from leases l join agents a on a.id=l.agent left join controlled_runs r on r.lease=l.id where l.repo=$1 and l.branch=$2 and not a.revoked`,
           [repo.id, pr.head.ref],
         )
-    const authorized =
+    let authorized =
       !!lease && (lease.active || (old?.sha === pr.head.sha && old.detail.proof === lease.id))
+    if (repo.managed_only && !lease?.controlled) authorized = false
+    if (authorized && lease.controlled) authorized = await managedMatch(call, pr, lease)
     // Reserved assignments never become ordinary contributions after expiry,
     // revocation or a branch rename. The author type is not a trust boundary.
     const reserved = Boolean(
       lease || old?.detail.reserved || old?.detail.proof || /^relay\//i.test(pr.head.ref),
     )
-    const contribution = Boolean(repo.mixed && !reserved)
+    const contribution = Boolean(!repo.managed_only && repo.mixed && !reserved)
     let issue
     if (lease) {
       try {
@@ -494,6 +497,11 @@ export async function group(db, j, repo, call, model) {
     const assessmentNow = assessment(x, all, repo, model)
     const { block, digest } = assessmentNow
     if (block) verdict.reason = block
+    else if (
+      x.lease?.controlled &&
+      !(await managedMatch(call, { base: { sha: g.base_sha }, head: { sha: g.head_sha } }, x.lease))
+    )
+      verdict.reason = 'Queued files differ from the approved managed draft.'
     else if (x.request) verdict.reason = 'A reviewer requested changes to this revision.'
     else if (
       x.old?.sha === x.pr.head.sha &&

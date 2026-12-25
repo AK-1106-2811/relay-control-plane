@@ -6,6 +6,10 @@ Relay coordinates coding agents working on a shared GitHub repository. It reserv
 
 For example, Blue starts fixing a cart total. Gold needs the same file. Gold can wait in line while other agents keep working. If both agents independently add the same calculation in different files, Relay flags the matching edit and links the two proposals. A reviewer decides which work to keep. Relay never merges the code.
 
+## Control a coding assignment
+
+Open **Runs** in the demo to try a simulated task. For a private self-hosted project, [set up managed runs](docs/managed-runs.md) to require a goal, plan, expected result and exact files. Approve a reservation, preview the input, start one isolated coding request, pause or stop it and review the draft before downloading a patch. The optional managed-only policy blocks ordinary reservations and unapproved submissions at the RELAY check. GitHub must require that check separately. Independent editors and existing clones remain outside RELAY’s control.
+
 ## Choose how your team reviews work
 
 **Local checks are free.** A hosted installation can offer an optional monthly AI subscription for each repository. The [billing guide](BILLING.md) covers Stripe test mode, how requests are counted, cancellations and recovery. A self-hosted installation can use its own provider without enabling Stripe.

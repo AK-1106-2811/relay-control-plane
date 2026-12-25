@@ -46,6 +46,8 @@ export function evaluate(raw, peers) {
 export function preflight(target, all) {
   const { lease, files, issue, pr } = target
   if (target.hold) return target.hold.reason
+  if (lease?.controlled && !target.authorized)
+    return 'Managed run requires a current approved export with the exact starting version and file contents.'
   if (!target.contribution && (!lease || !target.authorized))
     return 'No matching lease for this revision. Reserve the branch before submitting a change.'
   if (!target.contribution && pr.head.repo?.id !== pr.base.repo.id)

@@ -235,6 +235,7 @@ async function disconnect(db, repo) {
   )
   await db.all('update agents set revoked=true,secret=null where repo=$1', args)
   await db.all('update leases set released=now() where repo=$1 and released is null', args)
+  await db.all('delete from controlled_runs where repo=$1', args)
   // Archive once, before maintenance can expire the disconnected team's history.
   // Never copy job payloads, cache data or agent credentials into the archive.
   const archive = randomUUID()
@@ -294,7 +295,7 @@ export async function register(db, r, session) {
       await invalidateSessions(db, current.installation, [r.id])
     if (!current.disconnected_at) await disconnect(db, current)
     await db.all(
-      `update repos set ttl=60,paused=false,model_limit=null,created=now(),synced=null,
+      `update repos set ttl=60,paused=false,managed_only=false,model_limit=null,created=now(),synced=null,
       disconnected_at=null where id=$1`,
       [r.id],
     )

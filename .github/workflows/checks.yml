@@ -33,7 +33,7 @@ jobs:
           node tests/burst.mjs
         env:
           RELAY_TEST_DB: postgresql://postgres:relaytest@localhost/relay_ci
-      - run: node tests/browser.mjs && node tests/free-browser.mjs
+      - run: node tests/browser.mjs && node tests/runs-browser.mjs && node tests/free-browser.mjs
       - run: node tests/login-lab.mjs --offline && node tests/login-browser.mjs
       - name: Restore a disposable backup and check the queued work
         env:

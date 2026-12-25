@@ -20,7 +20,11 @@ const app = application(db, demo, undefined, stripe)
 const server = app.listen(Number(env.PORT || 4310), demo ? '127.0.0.1' : '0.0.0.0', () =>
   console.log('Relay ' + (demo ? 'demo' : 'live') + ' listening on ' + server.address().port),
 )
-const stopService = drain(server, [stop, stopQueue, stopBilling], db)
+const stopService = drain(
+  server,
+  [stop, stopQueue, stopBilling, async () => app.locals.stopRuns?.()],
+  db,
+)
 onShutdown(stopService, () => {
   app.locals.draining = true
 })
