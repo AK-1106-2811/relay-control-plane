@@ -5,12 +5,20 @@ This is an operator guide for the real GitHub application. The public sample das
 ## How a team connects
 
 1. Sign in on GitHub. Relay never needs a GitHub password pasted into its own site.
-2. Choose **Install the GitHub App**, pick your account or organization, and select only the repositories you intend to share. Start with a test repository with an initial commit and Issues enabled. An organization owner may need to approve the installation.
+2. Choose **Install the GitHub App**, pick your account or organization, and select only the repositories you intend to share. For now, choose a private test repository with an initial commit and Issues enabled. Keep out production code, secrets and customer data. This is user guidance, not a visibility filter. An organization owner may need to approve the installation.
 3. After installation, GitHub sends you back to Relay for a fresh authorization. If the organization approves later, choose **Refresh GitHub access**. If you already have an active workspace, open the repository selector to refresh access or install on another account.
 4. Select a repository you administer, check the name and choose **Connect repository**. Connecting queues a review of open pull requests. Branch protection stays unchanged. If humans also submit ordinary pull requests, enable unreserved contributions and arrange a second reviewer.
 5. Under **Agents**, give each worker a separate key. Follow the [runner instructions](AGENTS-GUIDE.md). Under **Settings**, check whether the target branch can require the Relay check. Test a failing check and a corrected revision before relying on it.
 
 A reviewer needs GitHub write access and team review enabled by a repository administrator. Sign in again after that change. A repository missing from the list may be archived, suspended, outside the installation or awaiting organization approval. The app cannot infer the reason for an absent installation from an empty result.
+
+## First session
+
+Open **Overview â†’ Try these**. Connect two agents, reserve different issues, then use **Review changes** to inspect their pull requests. The check flags exact duplicates and can suggest testing repeated numeric calculations in JavaScript and TypeScript. A warning alone cannot prove a defect. **Quick start** includes a downloadable branch comparison tool for trusted checkouts.
+
+**Pause new work** leads to Settings. Pausing prevents new reservations and renewals. Existing assignments keep their deadlines. Individual stop signals require a connected worker that checks Relay. Unconnected local editors remain outside this control. Configure a [required GitHub check](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches) for merge enforcement where available. Verify branch coverage, bypass permissions and a failing test with a second account.
+
+Early users can message the author of the LinkedIn launch post for help or removal. Ask for no source, credentials or customer data. Verify ownership before action and follow the archive and deletion procedure. Confirm that the post and contact are reachable from outside the operator account before sharing the URL.
 
 ## Prepare a separate service
 
@@ -21,6 +29,12 @@ Keep the classroom, private staging, sample dashboard and customer service separ
 - Start with `npm ci`, `npm run build` and `node server/index.js`, or use the [production image](Dockerfile). On the first successful binding, Relay records the app ID and origin. A conflicting app or origin, an older nonempty workspace or a switch away from the free configuration stops startup. The check runs after schema initialization. Verify the database destination first. Never point the new service at a pilot database.
 - To change hosts, plan a coordinated origin and GitHub configuration migration with backups. To roll back, use a tested build that understands the binding and the same origin. Older builds ignore it. Keep browser and agent traffic closed during recovery.
 - The service rejects model and payment configuration. It checks code on its own server. It still processes repository content and stores review metadata. Disclose retention and operator contact details before inviting outsiders. Read the [archive and deletion procedure](OPERATIONS.md#removing-a-repository-and-handling-deletion-requests).
+
+### Optional Render configuration
+
+[The customer service template](docs/render.public.yaml) uses the existing Docker image recipe and a database you supply independently. It lives outside the default Blueprint path. Review the [Render Blueprint reference](https://render.com/docs/blueprint-spec), branch, region, stable hostname, database backups and paid Starter plan before any authorized creation. Applying the template starts an initial deployment. Later automatic code deploys are off. Do not apply it to staging or sign up for resources without approval.
+
+Before creation, set the exact service origin without a trailing slash, the verified proxy hop count, a dedicated database URL with sslmode=verify-full and the new GitHub App values in the dashboard. Verify the repository revision against the approved release. Keep the app restricted while completing the checks below. Verify /readyz and run the operator check from the service environment. Rotate the generated monitoring credential if necessary. The template creates no GitHub App, database or backup.
 
 ## Configure GitHub
 

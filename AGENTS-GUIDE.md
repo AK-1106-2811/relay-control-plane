@@ -33,6 +33,14 @@ node bin/relay.js release LEASE_UUID
 
 The reserve command prints the UUID, branch and expiration. Create the returned branch from an up-to-date base after acquisition. Use the exact closing reference in the PR body. Set `RELAY_REQUEST_KEY` to a stable per-attempt identifier when retrying a lost reservation response. Change that identifier when starting a new assignment. Exit code 3 means collision, 1 means failure.
 
+## Two agents in one file
+
+Whole-file reservations remain the default. For independent functions in the same file, give each worker a different issue and its own checkout. Both must name one section on that exact file. In the UI choose **New lease → Shared file section**. With MCP pass a `section` to `relay_reserve`. In the CLI set `RELAY_SECTION` only for the reservation command. For example, two workers can reserve `labels.js` for `badge` and `zone`. Use simple names like function identifiers. Never share an editor buffer or checkout.
+
+A section is an agreement between workers. The pre-edit check can validate a file and branch, but cannot see the code about to be written. Relay compares actual changed lines at review using the [GitHub commit comparison](https://docs.github.com/en/rest/commits/commits#compare-two-commits). Identical edits, touching ranges, different or unknown ancestors and incomplete evidence stay subject to the usual checks. Separate ranges still need a reviewer on the free service. Folders, multiple files, managed runs and linked-file restrictions cannot opt out.
+
+On a collision the HTTP response includes `COORDINATE` and either `issue_in_progress` or `scope_in_use`. Compare the issue, requirements and files before cancelling a duplicate assignment. If the work is distinct, join the queue or arrange a split. Never interpret a collision as permission to work.
+
 ## Checking an edit and acknowledging a pause
 
 Connect the runner's pre-edit or pre-push step to `check`. Download a fresh adapter from the agent dialog if yours predates these commands. Pass the lease ID from the reservation, the actual checked-out branch, and **all** the files about to change. Include both names for a rename. Use relative filenames with forward slashes. Send at most 500 files and stay within 64 KB of JSON.

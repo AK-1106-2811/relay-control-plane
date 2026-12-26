@@ -125,6 +125,8 @@ ALTER TABLE repos ADD COLUMN IF NOT EXISTS review_enabled_at timestamptz;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS independent_review boolean not null default false;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS mixed boolean not null default false;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS ready_only boolean not null default false;
+ALTER TABLE leases ADD COLUMN IF NOT EXISTS section text;
+ALTER TABLE waitlist ADD COLUMN IF NOT EXISTS section text;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS disconnected_at timestamptz;
 CREATE INDEX IF NOT EXISTS disconnected_repos ON repos(disconnected_at) WHERE disabled;
 -- Operator-only history, isolated from the live workspace even on same-install reconnects.

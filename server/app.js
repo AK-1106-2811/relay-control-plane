@@ -184,6 +184,7 @@ export function application(
           : 'https://github.com/apps/' + env.GH_APP_SLUG + '/installations/new',
     })
   })
+  app.get('/api/compare', (req, res) => res.download(resolve('bin/compare.js'), 'relay-compare.mjs'))
   app.get('/api/adapter', (req, res) => res.download(resolve('bin/relay.js'), 'relay.js'))
   const paymentLimit =
     stripe &&

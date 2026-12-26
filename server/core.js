@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { enqueue, fail, hash, lock, log } from './db.js'
+import { calculation, editSpan, separate } from './edits.js'
 
 // Configuring a provider on a host never opts a tenant into sharing code.
 export function providerReady(env = process.env) {
@@ -85,6 +86,8 @@ function describeChange(file) {
   const useful = first !== undefined && edits.some((l) => l[0] === '+' && /[\p{L}\p{N}]/u.test(l))
   return {
     path: file.filename,
+    span: editSpan(file),
+    calculations: /\.[cm]?[jt]sx?$/i.test(file.filename) ? edits.map(calculation).filter(Boolean) : [],
     line: start,
     signature: useful ? hash(JSON.stringify(edits)) : null,
     paths: [file.filename, file.previous_filename].filter((p) => typeof p === 'string' && p.length),
@@ -94,25 +97,39 @@ function describeChange(file) {
 const pathKey = (path) => path.normalize('NFC').toLowerCase()
 export function indexChanges(files) {
   const paths = new Map(),
+    calculations = new Map(),
     signatures = new Map()
   const changes = files.map(describeChange)
   for (const change of changes) {
     for (const p of change.paths) paths.set(pathKey(p), change)
     if (change.signature) signatures.set(change.signature, change)
+    for (const formula of change.calculations) calculations.set(formula, change)
   }
-  return { changes, paths, signatures }
+  return { changes, paths, signatures, calculations }
 }
 
 export function localReview(target, peers) {
   const conflicts = [],
+    warnings = [],
     annotations = []
   const ours = (target.changes ??= indexChanges(target.files))
   for (const peer of peers) {
     const theirs = (peer.changes ??= indexChanges(peer.files))
     for (const change of ours.changes) {
       const duplicate = theirs.signatures.get(change.signature)
-      const match = duplicate || change.paths.map((p) => theirs.paths.get(pathKey(p))).find(Boolean)
+      const similar = change.calculations.map((f) => theirs.calculations.get(f)).find(Boolean)
+      const sameFile = change.paths.map((p) => theirs.paths.get(pathKey(p))).find(Boolean)
+      const match = duplicate || sameFile
+      if (!duplicate && similar && warnings.length < 12) {
+        warnings.push(
+          `#${peer.pr.number} · Similar calculation in ${change.path} and ${similar.path}. Run the combined test to check whether the same operation happens twice.`.slice(
+            0,
+            800,
+          ),
+        )
+      }
       if (!match) continue
+      if (!duplicate && separate(target, peer, change, match)) continue
       const evidence = duplicate
         ? `The same edit appears in ${change.path} and ${match.path}. Compare both proposals before keeping either copy.`
         : `Both proposals touch ${change.path} or its former path. Review the changes together.`
@@ -137,10 +154,12 @@ export function localReview(target, peers) {
       status: 'Overlap',
       reason: 'Local checks found competing changes. Coordinate before editing again.',
       conflicts,
+      warnings,
       annotations,
     }
   return {
     status: 'Needs review',
+    warnings,
     reason:
       'The reservation and changed paths match. A maintainer must confirm that the change meets the issue and works with the other open proposals.',
     signable: true,

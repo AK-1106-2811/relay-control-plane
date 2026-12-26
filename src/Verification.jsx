@@ -401,6 +401,11 @@ export function ReviewActions({ pull, repo, user, busy, change, setToast, review
           tests define the intended change.
         </p>
       )}
+      {d.warnings?.map((warning, i) => (
+        <p className="warn" key={i}>
+          {warning}
+        </p>
+      ))}
       {d.confirming && (
         <p className="review-proof">Confirmation recorded. Waiting for Relay to recheck the revision.</p>
       )}

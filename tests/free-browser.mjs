@@ -1,7 +1,7 @@
 import { chromium } from 'playwright-core'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { connect, hash } from '../server/db.js'
 import { application } from '../server/app.js'
@@ -43,6 +43,11 @@ try {
   })
   const see = async (text) => page.getByText(text, { exact: true }).first().waitFor()
   const shot = async (name) => {
+    if (name !== 'overview') {
+      await see('Use a private test repository only for now.')
+      await page.getByText(/For help or data removal/).waitFor()
+      await page.getByText(/Connected agents must follow stop signals/).waitFor()
+    }
     for (const width of [320, 768, 1280]) {
       await page.setViewportSize({ width, height: 860 })
       await page.evaluate(() => document.fonts.ready)
@@ -57,6 +62,7 @@ try {
   await page.goto(origin)
   await see('Coordinate your coding agents')
   await shot('welcome')
+  assert.equal((await page.request.get(origin + '/api/compare')).status(), 401)
   const profile = { login: 'sam', userId: '1', repos: [], installationState: 'missing' }
   const sign = async () => {
     await db.all(
@@ -94,7 +100,19 @@ try {
   await page.getByRole('button', { name: 'Connect repository' }).click()
   await page.getByRole('heading', { name: 'Overview' }).waitFor()
   assert.deepEqual(await db.all('select id,verifier from repos'), [{ id: '7', verifier: 'core' }])
-  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const shortcuts = page.getByRole('region', { name: 'Try these' })
+  await shortcuts.waitFor()
+  await shot('overview')
+  for (const [action, heading] of [
+    [/Connect an agent/, 'Agents'],
+    [/Divide the work/, 'File leases'],
+    [/Review changes/, 'Pull requests'],
+    [/Pause new work/, 'Settings'],
+  ]) {
+    await shortcuts.getByRole('button', { name: action }).click()
+    await page.getByRole('heading', { name: heading, exact: true, level: 1 }).waitFor()
+    if (heading !== 'Settings') await page.getByRole('button', { name: 'Overview', exact: true }).click()
+  }
   await see('Free local checks')
   assert.equal(await page.getByText('AI usage and limits').count(), 0)
   await page.goto(origin + '/?setup=github')
@@ -102,6 +120,13 @@ try {
   assert.equal(await page.locator('option[value="7"]').count(), 0)
   await page.getByRole('link', { name: 'Open existing workspace' }).click()
   await page.getByRole('heading', { name: 'Overview' }).waitFor()
+  await page.getByRole('button', { name: 'Quick start', exact: true }).click()
+  const tool = page.getByRole('link', { name: 'Download relay-compare.mjs' })
+  assert.equal(await tool.getAttribute('href'), '/api/compare')
+  const response = await page.request.get(origin + '/api/compare')
+  assert.equal(response.status(), 200)
+  assert.match(response.headers()['content-disposition'], /attachment.*relay-compare.mjs/)
+  assert.deepEqual(await response.body(), await readFile('bin/compare.js'))
   assert.deepEqual(errors, [])
   console.log(
     'Free sign-in screen, installation help, repository search, local reviews, settings and return to existing workspace passed at loopback. Simulated GitHub and real Relay API.',

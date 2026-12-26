@@ -45,6 +45,7 @@ const finish = (call, id, status, detail) =>
       title: title[status],
       ...(detail.annotations?.length ? { annotations: detail.annotations } : {}),
       summary: [
+        ...(detail.warnings || []),
         detail.reason,
         ...(detail.conflicts || []).map((p) => `#${p.number} · ${p.relation} — ${p.evidence}`),
       ]
@@ -192,9 +193,22 @@ async function load(db, repo, call, j) {
       }
     }
     const patch = await loadPatch(call, pr, () => guard(db, j, repo))
+    // The base branch tip can match even when the patches start at different
+    // ancestors. Compare immutable commits only for opt-in section edits.
+    let mergeBase
+    if (lease?.section && authorized && patch.complete && open.length > 1) {
+      try {
+        const comparison = await call('/compare/' + pr.base.sha + '...' + pr.head.sha + '?per_page=1')
+        const sha = comparison?.merge_base_commit?.sha
+        if (typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha)) mergeBase = sha
+      } catch (e) {
+        if (e.after || ![404, 422].includes(e.http)) throw e
+      }
+    }
     all.push(
       prepare({
         pr,
+        mergeBase,
         lease,
         authorized,
         fork,
@@ -253,6 +267,7 @@ function assessment(x, all, repo, model) {
   const scope = scopeFor(x, all, mode, repo.ready_only)
   const digest = fingerprint([
     'gate-v2',
+    ...(x.calculation ? ['check-calculations-v1'] : []),
     repo.id,
     repo.installation,
     mode,
@@ -275,6 +290,7 @@ function assessment(x, all, repo, model) {
 
 async function verifyChange(db, j, repo, x, assessment, model) {
   const { scope, digest, mode } = assessment
+  let warnings
   if (mode === 'core' || mode === 'contribution') return coreVerdict(db, repo, x, scope, digest)
   if (mode === 'model') {
     if (!repo.provider_id || repo.provider_id !== provider()?.id)
@@ -286,6 +302,7 @@ async function verifyChange(db, j, repo, x, assessment, model) {
     // Exact conflicts can be reported without sending any code to a provider.
     const local = localReview(x, scope.peers)
     if (local.conflicts) return local
+    warnings = local.warnings
     if (scope.remote && scope.warning) return { status: 'Needs review', reason: scope.warning }
     if (repo.plan && !repo.plan.active)
       return {
@@ -302,6 +319,7 @@ async function verifyChange(db, j, repo, x, assessment, model) {
     () => guard(db, j, repo),
     (write) => commitWork(db, j, repo, write),
   )
+  if (warnings?.length) result = { ...result, warnings }
   if (mode === 'model' && repo.independent_review && result.status === 'Verified')
     result = await humanVerdict(db, repo, x, digest, { ...result, modelReason: result.reason })
   if (scope.remote && scope.peers.some((p) => !p.authorized)) {

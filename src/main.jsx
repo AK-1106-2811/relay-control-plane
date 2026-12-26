@@ -310,31 +310,34 @@ function Login({ user, error, publicFree = user?.publicFree, afterInstall = fals
           <>
             <p className="free-intro">
               {!user
-                ? 'Give each agent a turn, spot duplicate work and review changes before merging. Free for GitHub repositories.'
+                ? 'See who is working on each issue, prevent repeat assignments and check changes before merging.'
                 : user.repos.length
                   ? 'Choose one repository you administer. Each has its own agents, file reservations and reviews.'
                   : user.installationState === 'suspended'
                     ? 'GitHub reports that your installation is suspended. Ask its owner to restore access, then refresh.'
                     : user.installationState === 'present'
                       ? 'No new repositories are available. Check the app’s repository selection and your GitHub administrator access. Reviewers need a team invitation.'
-                      : 'Install Relay on a personal or organization account. Choose Only select repositories on GitHub and start with one test project.'}
+                      : 'Install Relay on a personal or organization account. Choose “Only select repositories” on GitHub.'}
             </p>
             {!user && (
               <ol className="free-steps">
                 <li>Sign in on GitHub.</li>
-                <li>Install the app on repositories you choose.</li>
+                <li>Install the app on one repository.</li>
                 <li>Connect one project and add your first agent.</li>
               </ol>
             )}
-            {!user?.repos.length && (
-              <div className="free-explain">
-                <strong>What Relay can do</strong>
-                <p>
-                  Read code, issues and pull requests, then publish checks. Relay cannot push code or
-                  merge changes. Local checks run on the Relay server. No code goes to an AI provider.
-                </p>
-              </div>
-            )}
+            <div className="free-explain">
+              <strong>Use a private test repository only for now.</strong>
+              <p>Keep production code, secrets and customer data out of it.</p>
+              <p>
+                Relay reads code, issues and pull requests, publishes checks and stores activity and
+                review history. It cannot push or merge. Checks run without an external AI provider.
+              </p>
+            </div>
+            <p className="free-choice">
+              Pause stops new reservations and renewals. Connected agents must follow stop signals.
+              Require the Relay check in GitHub to block merges.
+            </p>
           </>
         ) : (
           <p>
@@ -444,6 +447,12 @@ function Login({ user, error, publicFree = user?.publicFree, afterInstall = fals
           <a className="btn" href="/">
             Open existing workspace
           </a>
+        )}
+        {publicFree && (
+          <small>
+            For help or data removal, message the author of the RELAY launch post on LinkedIn. Removing
+            the app archives history. Never send keys or code.
+          </small>
         )}
         {user ? (
           <>
@@ -786,6 +795,43 @@ function Shell() {
           </div>
           {page === 'Overview' ? (
             <>
+              {user.publicFree && (
+                <section className="panel try-actions" aria-label="Try these">
+                  <h2>Try these</h2>
+                  <div>
+                    {[
+                      [Bot, 'Connect an agent', 'Give each worker its own key.', 'Agents'],
+                      [
+                        LockKeyhole,
+                        'Divide the work',
+                        'Reserve an issue or share a file by section.',
+                        'File leases',
+                      ],
+                      [
+                        GitPullRequest,
+                        'Review changes',
+                        'Check open proposals for competing edits.',
+                        'Pull requests',
+                      ],
+                      [
+                        Pause,
+                        'Pause new work',
+                        'Stop new reservations and renewals in Settings.',
+                        'Settings',
+                      ],
+                    ].map(([Icon, name, hint, dest]) => (
+                      <button type="button" key={dest} onClick={() => go(dest)}>
+                        <Icon size={17} aria-hidden="true" />
+                        <span>
+                          <strong>{name}</strong>
+                          <small>{hint}</small>
+                        </span>
+                        <ChevronRight size={15} aria-hidden="true" />
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
               {!user.demo &&
                 !user.practice &&
                 agents.filter((a) => canWork(a) && a.last_contact).length < 2 && <SetupProgress />}
@@ -1101,7 +1147,10 @@ function WaitingList() {
             <b>
               {w.name} · #{w.issue}
             </b>
-            <small>{w.paths.join(', ')}</small>
+            <small>
+              {w.paths.join(', ')}
+              {w.section && ' · ' + w.section}
+            </small>
             <small>
               Wait expires in {remaining(w.expires)} · {w.ttl} min once reserved
             </small>
@@ -1147,6 +1196,7 @@ function Leases({ subset }) {
             </b>
             <small>
               Issue #{l.issue} · {l.name}
+              {l.section && ' · ' + l.section}
             </small>
           </div>
           <span className="end">{remaining(l.expires)} left</span>
@@ -1368,6 +1418,12 @@ function Guide() {
         branch and WORK status before editing.
       </p>
       <CopyBox value={'node bin/relay.js reserve 42 src/cart/ tests/cart.test.ts'} />
+      <p>
+        For two separate tasks in one file, use a different checkout and issue for each agent. In New
+        lease, enter one file and a distinct function name under Shared file section for each task. Leave
+        it blank to reserve the whole file. Relay checks changed lines at review. It cannot limit local
+        edits to a function.
+      </p>
       <h2>4. Follow the branch instructions</h2>
       <p>
         Use the returned branch and put “Fixes #42” in your pull request description. Keep the lease
@@ -1377,9 +1433,35 @@ function Guide() {
       <h2>5. Protect the default branch</h2>
       <p>
         In GitHub rulesets, require the Relay / verification check from this App and your Actions tests.
-        Enable the merge queue with one PR per group where available. See the project README for setup
-        and limitations.
+        Check branch protection in Settings. Test a failed check before relying on it.
       </p>
+      <h2>6. Test two changes together</h2>
+      <p>
+        Two discounts can each pass tests and still charge the wrong amount together. Download the local
+        tool and run it from a trusted Git checkout with Node.js 24. Replace the path and branch names
+        with your own. The first command checks whether Git can combine the branches without running
+        tests.
+      </p>
+      <a className="btn" download href="/api/compare">
+        <Download size={16} /> Download relay-compare.mjs
+      </a>
+      <CopyBox value="node /path/to/relay-compare.mjs main cart payment" />
+      <p>
+        Only run trusted tests in an isolated environment without credentials. The next command executes
+        branch code with your permissions. It assumes the base and each branch have already passed
+        separately. Remove --screen to run those checks too.
+      </p>
+      <CopyBox value="node /path/to/relay-compare.mjs --screen main cart payment --trusted-test node --test" />
+      <p>
+        If the pair fails, Relay checks each version and repeats the failed combination when all three
+        pass. Inspect the failure before merging. This local tool cannot update a GitHub check.
+      </p>
+      {user.publicFree && (
+        <p>
+          For help or data removal, message the author of the RELAY launch post on LinkedIn. Do not send
+          code or access keys.
+        </p>
+      )}
     </section>
   )
 }
@@ -1772,6 +1854,7 @@ function Content({ type, item }) {
             <span>{remaining(l.expires)} left</span>
           </div>
           <h3>Issue #{l.issue} · Reserved paths</h3>
+          {l.section && <p>Shared file · {l.section}. Edit only this section in your own checkout.</p>}
           {l.paths.map((f) => (
             <code key={f}>{f}</code>
           ))}
@@ -1931,6 +2014,7 @@ function Create({ agentMode }) {
         )
       const { lease, waiting } = await mutate('/leases', {
         ...form,
+        section: form.section?.trim() || undefined,
         wait: form.wait === 'on',
         issue: Number(form.issue),
         ttl: Number(form.ttl),
@@ -1990,6 +2074,14 @@ function Create({ agentMode }) {
             Files or folders
             <textarea required name="paths" rows="3" placeholder={'src/cart/\ntests/cart.test.ts'} />
             <small>One path per line. End a folder with / to include its contents.</small>
+          </label>
+          <label>
+            Shared file section (optional)
+            <input name="section" maxLength="80" placeholder="e.g. formatAddress" />
+            <small>
+              Leave blank for exclusive access. For one file, two agents can name different functions and
+              work in separate checkouts. Names are advisory. Relay checks the actual edits at review.
+            </small>
           </label>
           <label>
             Duration (minutes)

@@ -55,7 +55,12 @@ async function call(op, input = {}) {
       result.lease.branch +
       ' and include Fixes #' +
       result.lease.issue +
-      ' in the PR. Stop work on expiration.'
+      ' in the PR. Stop work on expiration.' +
+      (result.lease.section
+        ? ' Use a separate checkout. Edit only section ' +
+          result.lease.section +
+          '. Coordinate before widening scope.'
+        : '')
   }
   return result
 }
@@ -125,6 +130,11 @@ const tools = [
       },
       ttl,
       requestKey: { type: 'string' },
+      section: {
+        type: 'string',
+        description:
+          'Optional function or section name for a single file. Use only in independent checkouts. Both assignments must opt in.',
+      },
       wait: {
         type: 'boolean',
         description:
@@ -201,6 +211,7 @@ try {
                 issue: Number(args[0]),
                 paths: args.slice(1),
                 requestKey: process.env.RELAY_REQUEST_KEY,
+                section: process.env.RELAY_SECTION,
                 wait: process.env.RELAY_WAIT === '1',
               }
             : action === 'list'

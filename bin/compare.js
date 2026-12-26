@@ -7,9 +7,9 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const usage =
-  'Usage: node bin/compare.js BASE BRANCH_A BRANCH_B [up to 5 branches] [--trusted-test node --test]'
+  'Usage: node bin/compare.js [--screen] BASE BRANCH_A BRANCH_B [up to 5 branches] [--trusted-test node --test]'
 const gitEnv = Object.fromEntries(
-  Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
+  Object.entries(process.env).filter(([key]) => !/^(GIT_|RELAY_)/i.test(key)),
 )
 function git(cwd, args, allowConflict = false) {
   const p = spawnSync('git', args, {
@@ -25,6 +25,8 @@ function git(cwd, args, allowConflict = false) {
 }
 
 export function compare(cwd, argv) {
+  const screen = argv[0] === '--screen'
+  if (screen) argv = argv.slice(1)
   const separator = argv.indexOf('--trusted-test')
   const refs = separator < 0 ? argv : argv.slice(0, separator)
   const command = separator < 0 ? [] : argv.slice(separator + 1)
@@ -32,7 +34,7 @@ export function compare(cwd, argv) {
     refs.length < 3 ||
     refs.length > 6 ||
     refs.some((r) => !r || r.startsWith('-')) ||
-    (separator >= 0 && !command.length)
+    ((screen || separator >= 0) && !command.length)
   )
     throw Error(usage)
   const source = git(cwd, ['rev-parse', '--show-toplevel']).out
@@ -79,14 +81,16 @@ export function compare(cwd, argv) {
         rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
       }
     }
-    function control(entry) {
-      const test = check(entry.sha, entry.ref)
-      cases.push({ ...entry, test })
-      return test
+    for (const entry of revisions) cases.push({ ...entry, test: 'not run' })
+    function control(i) {
+      const entry = cases[i]
+      if (entry.test === 'not run') entry.test = check(entry.sha, entry.ref)
+      return entry.test
     }
-    const baseline = control(base)
-    if (baseline === 'fail') return { cases, pairs, runs, outcome: 'base failed' }
-    const results = branches.map(control)
+    if (!screen) {
+      if (control(0) === 'fail') return { cases, pairs, runs, outcome: 'base failed' }
+      branches.forEach((_, i) => control(i + 1))
+    }
     for (const [i, a] of branches.entries())
       for (let j = i + 1; j < branches.length; j++) {
         const b = branches[j]
@@ -111,7 +115,7 @@ export function compare(cwd, argv) {
           pair.outcome = 'clean merge only'
           continue
         }
-        if (results[i] !== 'pass' || results[j] !== 'pass') {
+        if (cases[i + 1].test === 'fail' || cases[j + 1].test === 'fail') {
           pair.outcome = 'individual check failed'
           continue
         }
@@ -130,17 +134,29 @@ export function compare(cwd, argv) {
           'Temporary pair check',
         ]).out
         const label = pair.refs.join(' + ')
+        if (check(rev, label) === 'pass') {
+          pair.outcome = 'pass'
+          continue
+        }
+        // Diagnose a failed combination without assuming the individual
+        // approvals are still valid. Share controls across failing pairs.
+        if (control(0) === 'fail') {
+          pair.outcome = 'base failed'
+          return { cases, pairs, runs, outcome: 'base failed' }
+        }
+        if ([control(i + 1), control(j + 1)].includes('fail')) {
+          pair.outcome = 'individual check failed'
+          continue
+        }
         pair.outcome =
-          check(rev, label) === 'pass'
-            ? 'pass'
-            : check(rev, label + ' (repeat)') === 'pass'
-              ? 'inconsistent test'
-              : 'failed together twice'
+          check(rev, label + ' (repeat)') === 'pass' ? 'inconsistent test' : 'failed together twice'
       }
     const outcome = pairs.some((p) => !['pass', 'clean merge only'].includes(p.outcome))
       ? 'investigate'
       : command.length
-        ? 'pair tests passed'
+        ? screen
+          ? 'combined tests passed; standalone checks not required by screen'
+          : 'pair tests passed'
         : 'merge checks only'
     return { cases, pairs, runs, outcome }
   } finally {

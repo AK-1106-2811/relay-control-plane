@@ -37,6 +37,16 @@ node /path/to/relay/bin/compare.js main payment checkout docs --trusted-test nod
 - A failed base stops the experiment. A failing individual branch needs attention first. A conflict means Git could not combine the changes. Two failures together identify a suspect pair. Check the actual error for setup problems, flaky tests or changed test definitions. No finding proves that a combination is safe. Three-way interactions, unpublished edits and missing test coverage are outside the experiment.
 - Require an exact common merge base for each pair. With stacked branches or newer common ancestors, split the comparison. The command reports exit 0 for clean requested checks, 1 for findings or an invalid baseline and 2 for execution errors. Review the outcome field before interpreting a clean result. Branches are pinned to the printed commits. Rerun after they change.
 
+### Optional faster comparison
+
+Signed-in users can download **relay-compare.mjs** from **Quick start**. Use the downloaded path in place of bin/compare.js. If the base and both exact branch commits already passed the same tests, run the combined test first.
+
+~~~sh
+node bin/compare.js --screen main payment checkout --trusted-test node --test test/cart.test.js
+~~~
+
+A passing pair skips the standalone controls. A failing test triggers the base and individual checks before Relay repeats a suspect combination. Controls are shared across failed pairs. Inspect the result for skipped tests. A successful screen alone cannot certify either input. Use an isolated trusted checkout without credentials. The hosted dashboard never runs branch code. A similar-calculation warning in JavaScript or TypeScript is a reason to test, and cannot prove that two formulas cause a bug.
+
 ## Scripted results on Windows
 
 With three draft pushes followed by marking the draft ready, the same build produced these simulated AI request counts. Both policies recheck the ready change. Counts exclude the initial warm-up, setup and the final planted duplicate.
