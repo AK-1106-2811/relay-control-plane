@@ -13,7 +13,17 @@ const claim = z
     op: z.enum(['use', 'change', 'remove', 'add']),
   })
   .strict()
-const input = z.object({ claims: z.array(claim).max(20) }).strict()
+const input = z
+  .object({
+    claims: z.array(claim).max(20),
+    intentVersion: z.number().int().min(0).max(2147483647).optional(),
+  })
+  .strict()
+
+// Match older declarations too, even if the agent omitted the initial slash.
+function canonical(item) {
+  return item.kind === 'api' && !item.key.startsWith('/') ? { ...item, key: '/' + item.key } : item
+}
 
 // A whole table includes its columns. Do not collapse equally named leaves.
 function prefixes({ kind, key }) {
@@ -33,8 +43,9 @@ export function annotate(leases, tasks = leases) {
   const byId = new Map()
   for (const lease of leases) {
     if (!lease.intent?.length) continue
-    byId.set(lease.id, lease.intent)
-    for (const item of lease.intent) {
+    const plan = lease.intent.map(canonical)
+    byId.set(lease.id, plan)
+    for (const item of plan) {
       const keys = prefixes(item)
       const entry = { id: lease.id, issue: lease.issue, item }
       add(exact, keys.pop(), entry)
@@ -81,14 +92,34 @@ export async function withAlerts(db, agent, tasks) {
 }
 
 export async function publish(db, repo, agent, id, body) {
-  const { claims } = input.parse(body)
+  const data = input.parse(body)
+  const claims = data.claims.map(canonical)
+  if (claims.some((c) => c.key.length > 120))
+    fail(400, 'API paths must fit in 120 characters including the leading slash.')
   if (new Set(claims.map((c) => c.kind + ':' + c.key)).size !== claims.length)
     fail(400, 'Declare one operation per resource.')
-  const row = await db.one(
-    `update leases set intent=$1::jsonb where repo=$2 and agent=$3 and id=$4
-    and not controlled and released is null and expires>clock_timestamp() returning id`,
-    [claims.length ? JSON.stringify(claims) : null, repo, agent, z.uuid().parse(id)],
+  const args = [claims.length ? JSON.stringify(claims) : null, repo, agent, z.uuid().parse(id)]
+  const active = `repo=$2 and agent=$3 and id=$4 and not controlled
+    and released is null and expires>clock_timestamp()`
+  // Serialize competing writes. A retry of the current plan is a read, including after a clear.
+  const current = await db.one(
+    `select id,intent_version as "intentVersion",intent is null as empty,
+    intent is not distinct from $1::jsonb as unchanged from leases where ${active} for update`,
+    args,
   )
-  if (!row) fail(404, 'Active ordinary reservation required.')
+  if (!current) fail(404, 'Active ordinary reservation required.')
+  const row = { id: current.id, intentVersion: current.intentVersion }
+  if (!current.unchanged) {
+    const first = data.intentVersion === undefined && current.empty && current.intentVersion === 0
+    if (!first && data.intentVersion !== current.intentVersion)
+      fail(409, 'Plan changed. Read status and review the latest plan before replacing it.', row)
+    const saved = await db.one(
+      `update leases set intent=$1::jsonb,intent_version=intent_version+1
+      where ${active} and intent_version=$5 returning intent_version`,
+      [...args, current.intentVersion],
+    )
+    if (!saved) fail(409, 'Reservation changed. Read status again.')
+    row.intentVersion = saved.intent_version
+  }
   return (await withAlerts(db, agent, [row]))[0]
 }

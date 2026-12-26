@@ -127,6 +127,7 @@ ALTER TABLE repos ADD COLUMN IF NOT EXISTS mixed boolean not null default false;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS ready_only boolean not null default false;
 ALTER TABLE leases ADD COLUMN IF NOT EXISTS section text;
 ALTER TABLE leases ADD COLUMN IF NOT EXISTS intent jsonb;
+ALTER TABLE leases ADD COLUMN IF NOT EXISTS intent_version integer NOT NULL DEFAULT 0;
 ALTER TABLE waitlist ADD COLUMN IF NOT EXISTS section text;
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS disconnected_at timestamptz;
 CREATE INDEX IF NOT EXISTS disconnected_repos ON repos(disconnected_at) WHERE disabled;

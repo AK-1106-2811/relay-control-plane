@@ -7,6 +7,7 @@ import { seed } from '../server/demo.js'
 import { connect } from './database.js'
 import { addAgent, reserve, release } from '../server/leases.js'
 import { recordReview, instructions, resume } from '../server/conflicts.js'
+import { publish } from '../server/intents.js'
 test('MCP client reserves once, checks status and receives an actionable conflict', async (t) => {
   const db = await connect()
   t.after(() => db.close())
@@ -17,7 +18,12 @@ test('MCP client reserves once, checks status and receives an actionable conflic
   const { key, id: owner } = await addAgent(db, 'demo', { name: 'Tool runner' })
   const { lease } = await db.tx((tx) => reserve(tx, 'demo', { issue: 700, paths: ['docs/'] }, owner))
   const proc = spawn(process.execPath, ['bin/relay.js', 'mcp'], {
-    env: { ...process.env, RELAY_TOKEN: key, RELAY_URL: 'http://127.0.0.1:' + server.address().port },
+    env: {
+      ...process.env,
+      RELAY_REQUIRE_CLEAR_PLAN: undefined,
+      RELAY_TOKEN: key,
+      RELAY_URL: 'http://127.0.0.1:' + server.address().port,
+    },
   })
   const end = once(proc, 'exit')
   let output = ''
@@ -50,6 +56,19 @@ test('MCP client reserves once, checks status and receives an actionable conflic
     arguments: { id: lease.id, claims: [{ kind: 'table', op: 'change', key: 'cart' }] },
   })
   request(10, 'tools/call', check(['docs/example.md']))
+  request(11, 'tools/call', {
+    name: 'relay_intent',
+    arguments: { id: lease.id, claims: [], intentVersion: 1 },
+  })
+  request(12, 'tools/call', {
+    name: 'relay_intent',
+    arguments: {
+      id: lease.id,
+      claims: [{ kind: 'table', op: 'change', key: 'cart' }],
+      intentVersion: 0,
+    },
+  })
+  request(13, 'tools/call', { name: 'relay_status', arguments: {} })
   proc.stdin.end()
   const [exit] = await end
   assert.equal(exit, 0)
@@ -58,6 +77,9 @@ test('MCP client reserves once, checks status and receives an actionable conflic
     .split('\n')
     .map((line) => JSON.parse(line).result)
   assert.equal(rows[1].tools.length, 11)
+  assert.equal(JSON.parse(rows[10].content[0].text).intentVersion, 2)
+  assert.equal(rows[11].isError, true)
+  assert.equal(JSON.parse(rows[12].content[0].text).find((l) => l.id === lease.id).intentVersion, 2)
   assert.equal(JSON.parse(rows[8].content[0].text).intent[0].key, 'cart')
   assert.deepEqual(JSON.parse(rows[9].content[0].text).alerts, [])
   assert.equal(JSON.parse(rows[7].content[0].text).state, 'requested')
@@ -86,9 +108,15 @@ test('a runner checks the exact files and branch, acknowledges once and cannot r
     db.tx((tx) => reserve(tx, 'demo', { issue: 472, paths: ['lib/', 'a.md'] }, agent.id))
   const { lease } = await create(blue)
   const { id, branch } = lease
-  const cli = async (agent, args, expected) => {
+  const cli = async (agent, args, expected, strict = false) => {
     const proc = spawn(process.execPath, ['bin/relay.js', ...args], {
-      env: { ...process.env, RELAY_TOKEN: agent.key, RELAY_URL: origin, RELAY_REVIEWED: undefined },
+      env: {
+        ...process.env,
+        RELAY_REQUIRE_CLEAR_PLAN: strict ? '1' : undefined,
+        RELAY_TOKEN: agent.key,
+        RELAY_URL: origin,
+        RELAY_REVIEWED: undefined,
+      },
     })
     let output = ''
     for (const stream of [proc.stdout, proc.stderr]) stream.on('data', (chunk) => (output += chunk))
@@ -98,6 +126,20 @@ test('a runner checks the exact files and branch, acknowledges once and cannot r
     return JSON.parse(output)
   }
   const check = ['check', id, branch, 'lib/file.js', 'a.md']
+  assert.equal((await cli(blue, check, 3, true)).allowed, false)
+  const peer = (await db.tx((tx) => reserve(tx, 'demo', { issue: 474, paths: ['auth.js'] }, gold.id)))
+    .lease
+  const plan = (owner, lease, op, key) =>
+    db.tx((tx) => publish(tx, 'demo', owner.id, lease.id, { claims: [{ kind: 'api', key, op }] }))
+  await plan(blue, lease, 'use', 'auth/login')
+  assert.equal((await cli(blue, check, 0, true)).allowed, true)
+  await plan(gold, peer, 'remove', '/auth')
+  const blocked = await cli(blue, check, 3, true)
+  assert.equal(blocked.action, 'WAIT')
+  assert.equal(blocked.alerts[0].issue, 474)
+  assert.equal((await cli(blue, check, 0)).allowed, true)
+  await db.tx((tx) => release(tx, 'demo', peer.id, gold.id))
+  assert.equal((await cli(blue, check, 0, true)).allowed, true)
   assert.equal((await cli(blue, check, 0)).allowed, true)
   await cli(gold, check, 1)
   await cli(blue, ['check', id, 'main', 'a.md'], 3)

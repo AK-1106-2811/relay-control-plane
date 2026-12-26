@@ -50,6 +50,27 @@ async function call(op, input = {}) {
       !(Date.parse(result.expires) > Date.now()))
   )
     throw Error('Relay did not confirm a current reservation. Stop before editing.')
+  // Opt in at the runner, outside model-provided tool arguments. Older hosts
+  // omit alerts, so they cannot accidentally grant strict edit permission.
+  if (
+    op === 'check' &&
+    process.env.RELAY_REQUIRE_CLEAR_PLAN === '1' &&
+    (!Array.isArray(result.alerts) || result.alerts.length || result.moreAlerts !== false)
+  ) {
+    const error = Array.isArray(result.alerts)
+      ? 'Resolve plan warnings and check again before editing.'
+      : 'Declare your plan on a supported Relay host before editing.'
+    throw Object.assign(Error(error), {
+      code: 3,
+      result: {
+        allowed: false,
+        action: 'WAIT',
+        error,
+        alerts: result.alerts,
+        moreAlerts: result.moreAlerts,
+      },
+    })
+  }
   if (result.lease) {
     result.instructions =
       'Use branch ' +
@@ -70,9 +91,14 @@ const ttl = { type: 'integer', minimum: 5, maximum: 1440, description: 'Minutes 
 const tools = [
   [
     'intent',
-    'Replace planned changes and dependencies for an active lease. Empty claims clear them. Read alerts on status and check. Advisory only.',
+    'Declare planned changes for an active lease. To replace or clear a plan, include intentVersion from status. On conflict reread the plan. Advisory only.',
     {
       id,
+      intentVersion: {
+        type: 'integer',
+        minimum: 0,
+        description: 'Current plan version from relay_status',
+      },
       claims: {
         type: 'array',
         maxItems: 20,
@@ -220,8 +246,8 @@ async function mcp() {
 try {
   if (action === 'mcp') await mcp()
   else if (action === 'intent') {
-    const { claims } = JSON.parse(await readFile(args[1], 'utf8'))
-    console.log(JSON.stringify(await call('intent', { id: args[0], claims }), null, 2))
+    const { claims, intentVersion } = JSON.parse(await readFile(args[1], 'utf8'))
+    console.log(JSON.stringify(await call('intent', { id: args[0], claims, intentVersion }), null, 2))
   } else if (action === 'request-run' || action === 'run-status') {
     const result =
       action === 'request-run'

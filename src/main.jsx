@@ -344,7 +344,7 @@ function Login({ user, error, publicFree = user?.publicFree, afterInstall = fals
               <>
                 {githubSignIn}
                 <ol className="free-steps">
-                  <li>Sign in on GitHub.</li>
+                  <li>Continue to github.com to sign in. Relay is independent of GitHub.</li>
                   <li>Install the app on one repository.</li>
                   <li>Connect one project and add your first agent.</li>
                 </ol>

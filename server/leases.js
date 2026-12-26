@@ -279,7 +279,9 @@ async function allocate(
   const id = renew || ticket || randomUUID()
   const lease = renew
     ? await db.one(
-        `update leases set intent=case when expires>clock_timestamp() then intent end, expires=least(greatest(expires,clock_timestamp()+$1*interval '1 minute'),
+        `update leases set intent=case when expires>statement_timestamp() then intent end,
+          intent_version=intent_version + case when expires<=statement_timestamp() then 1 else 0 end,
+          expires=least(greatest(expires,clock_timestamp()+$1*interval '1 minute'),
           (select key_expires from agents where id=leases.agent)) where id=$2 returning *`,
         [ttl, id],
       )

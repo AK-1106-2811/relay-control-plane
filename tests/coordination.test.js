@@ -41,7 +41,8 @@ test('only live owned plans contribute to user and agent advice', async (t) => {
   }
   const a = await make(111),
     b = await make(112)
-  const put = (l, claims, owner = l.agent) => db.tx((tx) => publish(tx, 'demo', owner, l.id, { claims }))
+  const put = (l, claims, owner = l.agent, intentVersion) =>
+    db.tx((tx) => publish(tx, 'demo', owner, l.id, { claims, intentVersion }))
   await assert.rejects(put(a, [], b.agent), { status: 404 })
   await assert.rejects(put(a, [claim('x'), claim('x', 'remove')]), { status: 400 })
   await assert.rejects(put(a, [claim('../bad')]))
@@ -51,14 +52,69 @@ test('only live owned plans contribute to user and agent advice', async (t) => {
   assert.equal((await snapshot(db, 'demo')).leases.find((l) => l.id === a.id).alerts.length, 1)
   const check = () => checkWork(db, b.agent, b.id, { branch: b.branch, paths: b.paths })
   assert.equal((await check()).alerts.length, 1)
-  await put(a, [])
+  await put(a, [], a.agent, 1)
   assert.equal((await check()).alerts.length, 0)
-  await put(a, [claim('users', 'change')])
+  await put(a, [claim('users', 'change')], a.agent, 2)
   await db.tx((tx) => release(tx, 'demo', a.id, a.agent))
   assert.equal((await check()).alerts.length, 0)
   await assert.rejects(put(a, []), { status: 404 })
   await db.all("update leases set expires=now()-interval '1 minute' where id=$1", [b.id])
   await assert.rejects(put(b, []), { status: 404 })
+})
+test('normalizing paths and rejecting stale replacements, clears and concurrent edits', async (t) => {
+  const db = await connect()
+  t.after(() => db.close())
+  await seed(db)
+  const make = async (issue) => {
+    const agent = await addAgent(db, 'demo', { name: 'Writer ' + issue })
+    return (await db.tx((tx) => reserve(tx, 'demo', { issue, paths: [issue + '.ts'] }, agent.id))).lease
+  }
+  const a = await make(71),
+    b = await make(72)
+  const push = (lease, claims, intentVersion) =>
+    db.tx((tx) => publish(tx, 'demo', lease.agent, lease.id, { claims, intentVersion }))
+  const first = [claim('/auth', 'remove', 'api')]
+  const second = [claim('pay', 'change', 'api')]
+  await assert.rejects(push(a, [...first, claim('auth', 'change', 'api')]), { status: 400 })
+  const initial = await push(a, first)
+  assert.equal(initial.intentVersion, 1)
+  const caller = await push(b, [claim('auth/login', 'use', 'api')])
+  assert.equal(caller.intent[0].key, '/auth/login')
+  assert.equal(caller.alerts.length, 1)
+  assert.equal((await push(a, first)).intentVersion, 1)
+  await assert.rejects(push(a, second), { status: 409 })
+  assert.equal((await push(a, second, 1)).intentVersion, 2)
+  await assert.rejects(push(a, first, 0), { status: 409 })
+  await assert.rejects(push(a, [], 1), { status: 409 })
+  assert.equal((await push(a, second, 1)).intentVersion, 2)
+  const [status] = await instructions(db, a.agent)
+  assert.equal(status.intentVersion, 2)
+  assert.equal(status.intent[0].key, '/pay')
+  assert.equal((await push(a, [], 2)).intentVersion, 3)
+  assert.equal((await push(a, [], 2)).intentVersion, 3)
+  await assert.rejects(push(a, first), { status: 409 })
+  const writes = await Promise.allSettled([push(a, first, 3), push(a, second, 3)])
+  assert.equal(writes.filter((w) => w.status === 'fulfilled').length, 1)
+  assert.equal(writes.find((w) => w.status === 'rejected').reason.status, 409)
+  await db.all("update leases set expires=now()-interval '1 minute' where id=$1", [a.id])
+  await db.tx((tx) => reserve(tx, 'demo', { ttl: 10 }, a.agent, a.id))
+  await assert.rejects(push(a, second, 4), { status: 409 })
+  assert.equal((await instructions(db, a.agent))[0].intentVersion, 5)
+})
+test('test review follows names and assertion changes even when file counts are unchanged', () => {
+  const compare = (before, after) => changes('tests/cart.test.ts', before, after).notes
+  assert.match(compare('expect(total).toBe(90)', 'expect(total>0).toBe(true)')[0].kind, /equality/)
+  assert.match(compare('assert.equal(x,5)', 'assert.equal(x!==null,true)')[0].kind, /equality/)
+  assert.equal(
+    compare("test.skip('old',fn);test('critical',fn)", "test('old',fn);\ntest.skip('critical',fn)")[0]
+      .line,
+    2,
+  )
+  assert.match(compare("test('a',fn)", "test('a',{skip:true},fn)")[0].kind, /skipped/)
+  assert.deepEqual(compare("test('a',fn)", "test('a',{skip:false},fn)"), [])
+  assert.deepEqual(compare("test.skip('a',fn)", "\ntest.skip('a',fn)"), [])
+  assert.deepEqual(compare('expect(x>0).toBe(true)', 'expect(x).toBe(12)'), [])
+  assert.match(compare("it('a',()=>assert.ok(x))", "it('b',()=>assert.ok(y))")[0].kind, /Fewer/)
 })
 test('test signals ignore comments and strings', () => {
   const x = changes('a.test.js', 'expect(x).toBe(3)', '// test.skip()\nexpect(x).toBeGreaterThan(1)')

@@ -20,6 +20,43 @@ function names(node, depth = 0) {
   return []
 }
 
+function testCase(node, head, prop) {
+  if (
+    !['test', 'it', 'describe', 'suite', 'xit', 'xdescribe', 'xtest', 'fit', 'fdescribe'].includes(head)
+  )
+    return
+  const [title, options] = node.arguments
+  const name = title?.type === 'StringLiteral' ? title.value : '<dynamic>'
+  let flag = ['skip', 'only', 'todo'].includes(prop)
+    ? prop
+    : head.startsWith('x')
+      ? 'skip'
+      : head.startsWith('f')
+        ? 'only'
+        : null
+  for (const field of options?.properties || []) {
+    const key = field.key?.name ?? field.key?.value
+    if (
+      ['skip', 'todo', 'only'].includes(key) &&
+      (field.value?.value === true || typeof field.value?.value === 'string')
+    )
+      flag = key
+  }
+  return { name, flag }
+}
+
+// Multiset comparison preserves duplicate names and ignores line movement.
+function unmatched(items, baseline) {
+  const counts = new Map()
+  for (const item of baseline) counts.set(item.key, (counts.get(item.key) || 0) + 1)
+  return items.filter((item) => {
+    const count = counts.get(item.key) || 0
+    if (!count) return true
+    counts.set(item.key, count - 1)
+    return false
+  })
+}
+
 export function summarize(path, source) {
   const tree = parse(source, {
     sourceType: 'unambiguous',
@@ -98,9 +135,9 @@ export function summarize(path, source) {
         if (item.id?.name) exports.set(item.id.name, source.slice(item.start, item.end))
     }
   }
-  const stack = [tree.program]
+  const stack = [[tree.program, '']]
   while (stack.length) {
-    const n = stack.pop()
+    let [n, scope] = stack.pop()
     if (n.type === 'CallExpression' || n.type === 'OptionalCallExpression') {
       const parts = names(n.callee)
       const [head, prop] = parts
@@ -115,23 +152,37 @@ export function summarize(path, source) {
       if (tests.test(path)) {
         if (['Date.now', 'Math.random', 'setTimeout'].includes(parts.join('.')))
           timing.push(n.loc.start.line)
-        if (
-          (['test', 'it', 'describe', 'suite'].includes(head) &&
-            ['skip', 'only', 'todo'].includes(prop)) ||
-          ['xit', 'xdescribe', 'xtest'].includes(head)
-        )
-          skips.push(n.loc.start.line)
+        const test = testCase(n, head, prop)
+        if (test) {
+          scope += '/' + JSON.stringify(test.name)
+          if (test.flag) skips.push({ key: scope + ':' + test.flag, line: n.loc.start.line })
+        }
         if (
           head === 'assert' ||
           (head === 'expect' && parts.length > 1 && n.callee.object?.type !== 'Identifier')
-        )
-          assertions.push({ method: parts.at(-1), line: n.loc.start.line })
+        ) {
+          const method = parts.at(-1)
+          const subject = head === 'expect' ? n.callee.object?.arguments?.[0] : n.arguments[0]
+          const equality = /^(toBe|toEqual|toStrictEqual|strictEqual|deepStrictEqual|equal)$/.test(
+            method,
+          )
+          const predicate =
+            subject?.type === 'BinaryExpression' &&
+            ['<', '>', '<=', '>=', '!=', '!=='].includes(subject.operator)
+          assertions.push({
+            key: JSON.stringify([scope, equality, predicate]),
+            scope,
+            equality,
+            predicate,
+            line: n.loc.start.line,
+          })
+        }
       }
     }
     for (const v of Object.values(n)) {
       if (Array.isArray(v)) {
-        for (const child of v) if (child?.type) stack.push(child)
-      } else if (v?.type && typeof v.type === 'string') stack.push(v)
+        for (const child of v) if (child?.type) stack.push([child, scope])
+      } else if (v?.type && typeof v.type === 'string') stack.push([v, scope])
     }
   }
   return { exports, calls, skips, assertions, timing }
@@ -147,15 +198,16 @@ export function changes(path, before, after) {
       kind: 'More clock, timer or random calls. Check repeatability.',
       line: next.timing[0],
     })
-  if (next.skips.length > old.skips.length)
-    notes.push({ path, kind: 'More skipped, pending or exclusive tests', line: next.skips[0] })
-  if (next.assertions.length < old.assertions.length) notes.push({ path, kind: 'Fewer assertions' })
-  const strong = (a) =>
-    a.assertions.filter((x) =>
-      /^(toBe|toEqual|toStrictEqual|strictEqual|deepStrictEqual|equal)$/.test(x.method),
-    ).length
-  if (next.assertions.length >= old.assertions.length && strong(old) > strong(next))
-    notes.push({ path, kind: 'Fewer equality checks. Review replacement assertions.' })
+  const skipped = unmatched(next.skips, old.skips).at(-1)
+  if (skipped) notes.push({ path, kind: 'New skipped, pending or exclusive test', line: skipped.line })
+  const lost = unmatched(old.assertions, next.assertions)
+  const added = unmatched(next.assertions, old.assertions)
+  const wasExact = new Set(lost.filter((a) => a.equality && !a.predicate).map((a) => a.scope))
+  const changed = added.find((a) => wasExact.has(a.scope) && (!a.equality || a.predicate))
+  if (changed) notes.push({ path, kind: 'Review replacement of an equality check.', line: changed.line })
+  const byTest = (items) => items.map((a) => ({ key: a.scope }))
+  if (unmatched(byTest(old.assertions), byTest(next.assertions)).length)
+    notes.push({ path, kind: 'Fewer assertions in a test or removed test' })
   const edits = []
   for (const [name, body] of old.exports)
     if (next.exports.get(name) !== body)
