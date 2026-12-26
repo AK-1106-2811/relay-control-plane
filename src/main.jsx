@@ -276,9 +276,10 @@ function Login({ user, error, publicFree = user?.publicFree, afterInstall = fals
     <a
       className={user && (publicFree || user.repos.length) ? 'btn' : 'btn primary'}
       href={publicFree && user ? '/auth/github?setup=1' : '/auth/github'}
+      aria-describedby={publicFree && !user ? 'github-sign-in-notice' : undefined}
     >
-      {gh}
-      {user ? 'Refresh GitHub access' : 'Continue with GitHub'}
+      <img src={github} width="20" alt="" />
+      {user ? 'Refresh GitHub access' : publicFree ? 'Sign in on github.com' : 'Continue with GitHub'}
     </a>
   )
   const selectedRepo = choices.find((r) => r.id === selected)
@@ -342,9 +343,13 @@ function Login({ user, error, publicFree = user?.publicFree, afterInstall = fals
             )}
             {!user && (
               <>
+                <p id="github-sign-in-notice">
+                  Relay is independent of GitHub. You’ll sign in on github.com and return to Relay. Relay
+                  never asks for your GitHub password or verification code.
+                </p>
                 {githubSignIn}
                 <ol className="free-steps">
-                  <li>Continue to github.com to sign in. Relay is independent of GitHub.</li>
+                  <li>Review the access Relay requests on GitHub.</li>
                   <li>Install the app on one repository.</li>
                   <li>Connect one project and add your first agent.</li>
                 </ol>
@@ -477,7 +482,7 @@ function Login({ user, error, publicFree = user?.publicFree, afterInstall = fals
             <small>Signed in as @{user.login}</small>
             <SessionControls user={user} />
           </>
-        ) : (
+        ) : publicFree ? null : (
           <small>
             Sign in on github.com. Relay will never ask for your GitHub password or a verification code.
           </small>

@@ -51,6 +51,14 @@ try {
     for (const width of [320, 768, 1280]) {
       await page.setViewportSize({ width, height: 860 })
       await page.evaluate(() => document.fonts.ready)
+      if (name === 'welcome') {
+        const notice = await page.locator('#github-sign-in-notice').boundingBox()
+        const link = await signIn.boundingBox()
+        assert.ok(
+          notice && link && notice.y + notice.height <= link.y,
+          'Notice precedes sign-in at ' + width,
+        )
+      }
       assert.ok(
         await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
         name + ' overflows at ' + width,
@@ -61,16 +69,25 @@ try {
   }
   await page.goto(origin)
   await see('Coordinate your coding agents')
-  await see('Continue to github.com to sign in. Relay is independent of GitHub.')
+  const signIn = page.getByRole('link', { name: 'Sign in on github.com', exact: true })
+  await see(
+    'Relay is independent of GitHub. You’ll sign in on github.com and return to Relay. Relay never asks for your GitHub password or verification code.',
+  )
+  assert.equal(await signIn.getAttribute('aria-describedby'), 'github-sign-in-notice')
   assert.equal(await page.locator('input,form,iframe').count(), 0)
-  const signInPath = await page.getByRole('link', { name: 'Continue with GitHub' }).getAttribute('href')
+  const signInPath = await signIn.getAttribute('href')
   assert.equal(signInPath, '/auth/github')
   const loginResponse = await page.request.get(origin + signInPath, { maxRedirects: 0 })
   assert.equal(loginResponse.status(), 302)
   const destination = new URL(loginResponse.headers().location)
   assert.equal(destination.origin + destination.pathname, 'https://github.com/login/oauth/authorize')
   assert.equal(destination.searchParams.get('redirect_uri'), origin + '/auth/callback')
-  assert.equal((await page.request.get(origin + '/login-lab.html')).status(), 410)
+  for (const path of ['/login-lab.html', '/login-lab.js']) {
+    assert.equal((await page.request.get(origin + path, { maxRedirects: 0 })).status(), 410)
+  }
+  for (const path of ['/api/adapter', '/api/compare']) {
+    assert.equal((await page.request.get(origin + path, { maxRedirects: 0 })).status(), 401)
+  }
   await shot('welcome')
   const demoLink = page.getByRole('link', { name: /Try Relay/ })
   assert.equal(await demoLink.getAttribute('href'), '/demo')
