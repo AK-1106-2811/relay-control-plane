@@ -15,7 +15,8 @@ async function call(op, input = {}) {
   if (
     !create &&
     !list &&
-    (!['renew', 'release', 'cancel', 'ack', 'check'].includes(op) || !/^[0-9a-f-]{36}$/.test(id))
+    (!['renew', 'release', 'cancel', 'ack', 'check', 'intent'].includes(op) ||
+      !/^[0-9a-f-]{36}$/.test(id))
   )
     throw Error('Expected a lease UUID')
   const path = list || create ? '' : '/' + id + '/' + op
@@ -67,6 +68,32 @@ async function call(op, input = {}) {
 const id = { type: 'string', description: 'Lease UUID' }
 const ttl = { type: 'integer', minimum: 5, maximum: 1440, description: 'Minutes from now' }
 const tools = [
+  [
+    'intent',
+    'Replace planned changes and dependencies for an active lease. Empty claims clear them. Read alerts on status and check. Advisory only.',
+    {
+      id,
+      claims: {
+        type: 'array',
+        maxItems: 20,
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind', 'key', 'op'],
+          properties: {
+            kind: { type: 'string', enum: ['api', 'symbol', 'table', 'rule', 'config', 'event'] },
+            key: {
+              type: 'string',
+              description: 'Case-sensitive resource, e.g. accounts.email or /users/profile',
+              maxLength: 120,
+            },
+            op: { type: 'string', enum: ['use', 'change', 'remove', 'add'] },
+          },
+        },
+      },
+    },
+    ['id', 'claims'],
+  ],
   [
     'request_run',
     'Request an isolated managed draft. Only Relay executes this assignment. Do not edit locally.',
@@ -192,7 +219,10 @@ async function mcp() {
 }
 try {
   if (action === 'mcp') await mcp()
-  else if (action === 'request-run' || action === 'run-status') {
+  else if (action === 'intent') {
+    const { claims } = JSON.parse(await readFile(args[1], 'utf8'))
+    console.log(JSON.stringify(await call('intent', { id: args[0], claims }), null, 2))
+  } else if (action === 'request-run' || action === 'run-status') {
     const result =
       action === 'request-run'
         ? await call('request_run', JSON.parse(await readFile(args[0], 'utf8')))
@@ -222,7 +252,7 @@ try {
     if (result.waiting) process.exitCode = 4
   } else {
     console.error(
-      'Usage: node bin/relay.js request-run INTENT.json | run-status UUID | reserve ISSUE PATH... | list | status | check UUID BRANCH FILE... | ack UUID PAUSE_ID | cancel UUID | renew UUID [minutes] | release UUID | mcp',
+      'Usage: node bin/relay.js intent UUID PLAN.json | request-run INTENT.json | run-status UUID | reserve ISSUE PATH... | list | status | check UUID BRANCH FILE... | ack UUID PAUSE_ID | cancel UUID | renew UUID [minutes] | release UUID | mcp',
     )
     process.exitCode = 2
   }

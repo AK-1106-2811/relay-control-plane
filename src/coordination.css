@@ -1,0 +1,48 @@
+.coordination {
+  padding: 0 22px 20px;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.coordination .panelHead {
+  padding-inline: 0;
+}
+.coordination summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.coordination summary strong {
+  display: inline-block;
+  background: #fff3dc;
+  color: #814400;
+  padding: 2px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  margin-left: 8px;
+}
+.coordination p {
+  margin: 10px 0;
+  color: #49526a;
+}
+.coordination .caseRow,
+.coordination details {
+  border-top: 1px solid #e3e6ee;
+  padding: 12px 0;
+}
+.coordination code {
+  color: #503bc0;
+  white-space: normal;
+}
+.coordination input {
+  max-width: 100%;
+}
+.coordination button,
+.coordination input::file-selector-button {
+  border: 1px solid #ded9fa;
+  background: #f5f3ff;
+  color: #4934ba;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-weight: 600;
+  cursor: pointer;
+}

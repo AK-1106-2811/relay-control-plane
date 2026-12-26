@@ -1,3 +1,4 @@
+import { publish } from './intents.js'
 import express from 'express'
 import { runRoutes, runs, freezeRuns } from './runs.js'
 import { runtime } from './drafts.js'
@@ -478,6 +479,9 @@ export function application(
         ),
       ),
     ),
+  )
+  app.post('/v1/leases/:id/intent', async (req, res) =>
+    res.json(await req.workspace((t) => publish(t, req.repo.id, req.owner, req.params.id, req.body))),
   )
   app.get('/v1/status', async (req, res) =>
     res.json(await req.workspace((t) => instructions(t, req.owner))),

@@ -34,6 +34,7 @@
   },
   "devDependencies": {
     "@electric-sql/pglite-socket": "^0.3.4",
+    "@babel/parser": "^7.29.20",
     "@lobehub/icons-static-svg": "^1.107.0",
     "@vitejs/plugin-react": "^5.2.0",
     "playwright-core": "^1.66.0",

@@ -72,3 +72,19 @@ pair,workflow,finished,active_review_min,active_fix_min,relay_admin_min,waiting_
 ```
 
 **Decision rule for this small pilot.** Continue only if the team wants to keep using it, active minutes including overhead fall for comparable completed work, and the known failures are still caught. Check completion rates, waiting time, missed faults, total model spend and CI overhead before scaling. If only deferral pays off, keep that feature independent. If the team rarely encounters costly collisions or its queue already solves them, stop expanding the orchestration product for that audience. Ten pairs are a feasibility check, not market validation.
+
+## Inspect dependencies and tests locally
+
+From a full RELAY checkout with development dependencies installed, run the following in the target Git repository. Substitute the absolute path to RELAY and use a common ancestor and two to five distinct branches.
+
+```sh
+node /path/to/RELAY/bin/inspect.js main provider consumer > comparison.json
+```
+
+This runs the same merge checks as compare.js and reads committed source without loading project modules. To run tests as well, use only trusted code in an isolated checkout without secrets. For example, append `--trusted-test node --test` before the redirect. Existing exit codes apply. A finding alone does not fail the command. A suspected integration failure can still produce a useful report with exit code 1.
+
+Open **Conflicts → Local branch comparison** and choose the UTF-8 JSON file (up to 1 MiB). The viewer also accepts the existing compare.js report. It compares branch names and head commits to current proposals. A matching head says nothing about the base, authenticity or test quality. The browser keeps the report in memory. It cannot grant approvals. Keep reports outside version control as they contain internal names and paths.
+
+The extra analysis checks changed JavaScript and TypeScript files on both sides. A warning links a changed or removed export to a potential caller in a file changed by the other branch. Inspect the named line, agree on the interface and run the relevant tests again. Relative ES imports and common literal require patterns are supported. Dynamic imports, re-exports across multiple modules, path aliases, shadowed names and unchanged callers can produce misses or false alarms. Test file hints count common assertions, skipped or exclusive tests and calls to clocks, timers or random numbers. Review the diff before drawing conclusions.
+
+The scan has per-branch limits of 80 source files and approximately 5 MB with a 300,000 character file limit. Inspect skipped files, parse failures and omissions. Other languages receive only the standard comparison. At most 50 caller matches per pair are displayed. A clean merge alone tells you nothing about runtime behavior.

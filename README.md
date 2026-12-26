@@ -12,6 +12,8 @@ On a connected project, **Settings → Repository verification → Compare draft
 
 ## Coordinate work
 
+[Declare planned API, database or business rule changes](AGENTS-GUIDE.md#warn-other-agents-about-a-planned-change) before editing. [Inspect callers and test changes](docs/team-pilot.md#inspect-dependencies-and-tests-locally) across committed branches and open the local report in **Conflicts**. See [upstream credits](THIRD-PARTY.md).
+
 For example, Blue starts fixing a cart total. Gold needs the same file. Gold can wait in line while other agents keep working. If both agents independently add the same calculation in different files, Relay flags the matching edit and links the two proposals. A reviewer decides which work to keep. Relay never merges the code.
 
 ## Control a coding assignment

@@ -1,3 +1,4 @@
+import { annotate } from './intents.js'
 import { randomUUID } from 'node:crypto'
 import { usage } from './meter.js'
 import { z } from 'zod'
@@ -278,7 +279,7 @@ async function allocate(
   const id = renew || ticket || randomUUID()
   const lease = renew
     ? await db.one(
-        `update leases set expires=least(greatest(expires,clock_timestamp()+$1*interval '1 minute'),
+        `update leases set intent=case when expires>clock_timestamp() then intent end, expires=least(greatest(expires,clock_timestamp()+$1*interval '1 minute'),
           (select key_expires from agents where id=leases.agent)) where id=$2 returning *`,
         [ttl, id],
       )
@@ -450,7 +451,7 @@ export async function snapshot(db, id, compact = false) {
   return {
     repo,
     agents,
-    leases,
+    leases: annotate(leases),
     waiting: await pending(db, id),
     pulls,
     events,

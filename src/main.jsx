@@ -1,3 +1,4 @@
+import { Plans, LocalReport } from './Coordination.jsx'
 import React, { useState, useEffect, useRef, useContext, createContext } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Runs } from './Runs.jsx'
@@ -867,6 +868,7 @@ function Shell() {
             <Conflicts />
           ) : page === 'File leases' ? (
             <div className="stack">
+              <Plans leases={leases} />
               <Leases />
               <WaitingList />
             </div>
@@ -2159,6 +2161,7 @@ function Conflicts() {
   }
   return (
     <div className="stack conflicts">
+      <LocalReport key={repo.id} pulls={pulls} />
       {user.practiceAvailable && (
         <a className="panel listitem" href="/login-lab.html" target="_blank" rel="noopener">
           <Workflow />

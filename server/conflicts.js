@@ -1,3 +1,4 @@
+import { withAlerts } from './intents.js'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { lock, fail, enqueue, log, hash } from './db.js'
@@ -170,6 +171,7 @@ export async function instructions(db, agent, leaseId = null) {
       )
     return task
   })
+  await withAlerts(db, agent, tasks)
   if (leaseId && tasks.length) return tasks
   const waiting = await db.all(
     "select id,issue,paths,section,expires,'WAIT' as action,'Waiting for a reservation' as reason from waitlist where agent=$1 and expires>clock_timestamp() and ($2::uuid is null or id=$2)",
@@ -216,5 +218,12 @@ export async function checkWork(db, agent, id, input) {
     if (normalize(path).endsWith('/') || !covered(row.paths, path))
       fail(409, 'Check individual files within the reserved paths.')
   }
-  return { allowed: true, action: row.action, id: row.id, branch, expires: row.expires }
+  return {
+    allowed: true,
+    action: row.action,
+    id: row.id,
+    branch,
+    expires: row.expires,
+    ...(row.alerts && { alerts: row.alerts, moreAlerts: !!row.moreAlerts }),
+  }
 }

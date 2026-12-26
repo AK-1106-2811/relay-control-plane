@@ -108,3 +108,25 @@ Send `Authorization: Bearer AGENT_KEY`. POST requests require `Content-Type: app
 | `POST /v1/leases/UUID/release` | `{}` relinquishes ownership |
 
 `409` identifies conflicting work or a used request key. `423` signals a pause. `401` or `403` requires checking credentials. Retry `429` or transient server failures with bounded exponential backoff. Never begin writing without a successful grant. The CLI and MCP adapter do not run a background heartbeat. The parent runner owns renewal and cancellation.
+
+## Warn other agents about a planned change
+
+After reserving files and before editing, create a UTF-8 plan.json with just shared identifiers. For example, the database agent intends to remove a column.
+
+```json
+{"claims":[{"kind":"table","key":"users.email","op":"remove"}]}
+```
+
+A second agent editing a different file can declare a dependency with the same key and "op":"use". Run these commands with each agent's own reservation and plan.
+
+```sh
+node bin/relay.js intent LEASE_UUID plan.json
+node bin/relay.js status
+```
+
+The MCP equivalent is `relay_intent` with `id` and `claims`. HTTP clients post the plan to `/v1/leases/:id/intent`. Each submission replaces the entire plan. Send `{"claims":[]}` to clear it. Only the owner of an active ordinary lease can publish. Release or expiry removes the plan from comparisons. Stored identifiers can remain on the lease record. Use names that other agents and maintainers in the repository may see. Never include values, secrets or customer identifiers.
+
+- Choose one operation per resource from `use`, `add`, `change`, `remove`. Declare at most 20 resources.
+- Match the kind and exact spelling. Use slash-separated API paths such as `/cart/pay` for `api`. Use dot-separated names for `symbol`, `table`, `rule`, `config` and `event`. Parent names match children. Two readers are compatible. Different labels for the same resource can miss each other.
+- Check `alerts` on the response, `relay_status` and successful `relay_check` results. Poll again before editing. If `moreAlerts` is true only the first 20 are shown. Coordinate an interface, migration order or owner with the maintainer. Follow the existing STOP, WAIT, branch, review and scope rules regardless of advice. An empty alert list does not guarantee compatibility.
+- Maintainers can see active declarations in **File leases → Planned changes**. The panel appears when a plan is present.

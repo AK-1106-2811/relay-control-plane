@@ -10,6 +10,15 @@ import { acknowledge } from '../server/conflicts.js'
 import { runOne } from '../server/worker.js'
 const db = await connect()
 await seed(db)
+for (const [issue, op] of [
+  [221, 'change'],
+  [219, 'use'],
+]) {
+  await db.all("update leases set intent=$1::jsonb where repo='demo' and issue=$2", [
+    JSON.stringify([{ kind: 'api', key: '/session', op }]),
+    issue,
+  ])
+}
 const server = application(db, true).listen(0, '127.0.0.1')
 await new Promise((r) => server.once('listening', r))
 let browser
@@ -41,7 +50,52 @@ try {
   }
   await page.setViewportSize({ width: 390, height: 844 })
   await click('Menu')
+  await click('File leases')
+  await wait('Planned changes')
+  await page
+    .getByText(/Confirm the interface/)
+    .first()
+    .waitFor()
+  await click('Menu')
   await click('Conflicts')
+  const localFile = page.getByLabel('Open local comparison')
+  const loadReport = async (data) =>
+    localFile.setInputFiles({
+      name: 'report.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(data)),
+    })
+  await loadReport({})
+  await page.getByText(/Choose a valid RELAY/).waitFor()
+  await loadReport({
+    outcome: 'merge checks only',
+    runs: 0,
+    cases: ['main', 'feat/token-rotation', 'consumer'].map((ref, i) => ({
+      ref,
+      sha: String(i).repeat(40),
+      test: 'not run',
+    })),
+    pairs: [
+      {
+        refs: ['feat/token-rotation', 'consumer'],
+        outcome: 'clean merge only',
+        dependencies: [
+          {
+            provider: 'feat/token-rotation',
+            name: 'rotate',
+            path: 'session.ts',
+            op: 'change',
+            caller: 'client.ts',
+            line: 42,
+          },
+        ],
+      },
+    ],
+  })
+  await wait('client.ts:42')
+  await page.getByText(/Stale or different head/).waitFor()
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 390)
+  await click('Clear report')
   await click('Compare fixes')
   await page.getByLabel('Prevent this file pair from racing again').check()
   await click('Pause #244 and link files')
