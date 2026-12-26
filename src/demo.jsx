@@ -5,19 +5,23 @@ import {
   ArrowRightLeft,
   Bot,
   ChartNoAxesColumn,
+  Check,
   CircleAlert,
   FileCode2,
   GitCompare,
   GitBranch,
+  GitMerge,
   LockKeyhole,
   RotateCcw,
   ShieldCheck,
+  TriangleAlert,
 } from 'lucide-react'
 import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import './demo.css'
 
 const chapters = [
+  ['Branch flow', GitMerge],
   ['Reservations', LockKeyhole],
   ['Combined changes', GitCompare],
   ['Benchmarks', ChartNoAxesColumn],
@@ -61,6 +65,105 @@ function Next({ onClick, children }) {
       {children}
       <ArrowRight size={17} />
     </button>
+  )
+}
+
+const branches = [
+  ['Search', '#3cdbcd'],
+  ['Cart', '#9c92ff'],
+  ['Blue', '#5bb8ff'],
+  ['Gold', '#ffbf57'],
+  ['Receipts', '#f58fc4'],
+  ['Tests', '#b6e573'],
+]
+
+function BranchFlow({ keep, set, next }) {
+  const status = keep ? 'Checks passed' : 'Needs attention'
+  return (
+    <>
+      <div className="headline">
+        <h1>Six branches, one review</h1>
+        <p>Follow six proposed changes to main. Two agents picked the same issue.</p>
+      </div>
+      <div className="stage">
+        <div className={'flow' + (keep ? ' cleared' : '')}>
+          <div className="flow-bar">
+            <GitBranch size={16} /> storefront
+            <strong role="status">
+              {keep ? <Check size={16} /> : <TriangleAlert size={16} />}
+              {status}
+            </strong>
+          </div>
+          <div className="flow-map" key={keep}>
+            <div className="lanes">
+              {branches.map(([name, color], i) => {
+                const duplicate = name === 'Blue' || name === 'Gold'
+                const removed = duplicate && keep && name !== keep
+                const y = 20 + i * 40
+                const start = 13 + (i % 3) * 8
+                const path = `M 0 ${y} H ${start} C ${start + 31} ${y}, 52 120, 88 120 H 100`
+                return (
+                  <div
+                    key={name}
+                    className={'lane' + (removed ? ' withdrawn' : '')}
+                    style={{ '--lane': color, '--delay': i * 90 + 'ms' }}
+                  >
+                    <span className="lane-label">
+                      {duplicate ? <Bot size={17} /> : <GitBranch size={16} />}
+                      {name}
+                      {duplicate && <small>{removed ? 'Closed' : '#18'}</small>}
+                    </span>
+                    <div className="rail">
+                      <svg viewBox="0 0 100 240" preserveAspectRatio="none" aria-hidden="true">
+                        <path d={path} />
+                        {!removed && <path d={path} className="signal" />}
+                      </svg>
+                      <i style={{ marginLeft: start + '%' }} />
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+            <div className="gate" aria-hidden="true">
+              {keep ? <Check /> : <TriangleAlert />}
+            </div>
+            <div className="trunk" aria-hidden="true" />
+            <code className="target">
+              <GitMerge size={16} />
+              main
+            </code>
+          </div>
+        </div>
+        <Decision
+          warning={!keep}
+          title={keep ? 'Five branches ready for review' : 'Blue and Gold both claimed #18'}
+          note={
+            keep
+              ? keep + ' keeps the shipping fix. The duplicate branch is closed in this simulation.'
+              : 'Both changes add the same shipping fee. Choose one to keep and rerun the checks.'
+          }
+        >
+          {keep ? (
+            <>
+              <Next onClick={next}>Try reservations</Next>
+              <button onClick={() => set(null)}>
+                <RotateCcw size={16} />
+                Replay branches
+              </button>
+            </>
+          ) : (
+            ['Blue', 'Gold'].map((name) => (
+              <button className={name === 'Blue' ? 'primary' : ''} key={name} onClick={() => set(name)}>
+                Keep {name}
+              </button>
+            ))
+          )}
+        </Decision>
+      </div>
+      <p className="caption">
+        Simulated review only. Relay reports checks to GitHub. Your team decides what to merge.
+      </p>
+    </>
   )
 }
 
@@ -348,6 +451,8 @@ function Benchmarks({ replay }) {
 
 function Demo() {
   const [chapter, go] = useState(0)
+  const [keep, choose] = useState(null)
+  const [replay, restart] = useState(0)
   const [reservation, reserve] = useState('ready')
   const [discount, calculate] = useState('ready')
   useEffect(() => {
@@ -355,6 +460,8 @@ function Demo() {
   }, [chapter])
   function reset() {
     window.scrollTo(0, 0)
+    choose(null)
+    restart((n) => n + 1)
     reserve('ready')
     calculate('ready')
     go(0)
@@ -387,19 +494,20 @@ function Demo() {
         <div className="context">
           <span>
             <span className="dot" />
-            {chapter === 2 ? 'Measured results' : 'Simulated agents · No GitHub access'}
+            {chapter === 3 ? 'Measured results' : 'Simulated agents · No GitHub access'}
           </span>
-          {chapter !== 2 && (
+          {chapter !== 3 && (
             <button onClick={reset}>
               <RotateCcw size={15} />
               Restart
             </button>
           )}
         </div>
-        {chapter === 0 && <Reservation step={reservation} set={reserve} next={() => go(1)} />}
-        {chapter === 1 && <Discount step={discount} set={calculate} next={() => go(2)} />}
-        {chapter === 2 && <Benchmarks replay={reset} />}
-        {chapter !== 2 && (
+        {chapter === 0 && <BranchFlow key={replay} keep={keep} set={choose} next={() => go(1)} />}
+        {chapter === 1 && <Reservation step={reservation} set={reserve} next={() => go(2)} />}
+        {chapter === 2 && <Discount step={discount} set={calculate} next={() => go(3)} />}
+        {chapter === 3 && <Benchmarks replay={reset} />}
+        {chapter !== 3 && (
           <a className="start" href="/">
             Ready to use your own project?{' '}
             <b>

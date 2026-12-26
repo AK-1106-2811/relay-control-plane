@@ -84,7 +84,7 @@ try {
   }
   page.on('request', watchDemo)
   await demoLink.click()
-  await see('Two agents, one file')
+  await see('Six branches, one review')
   const click = (name) => page.getByRole('button', { name, exact: true }).click()
   const demoShot = async (name, width) => {
     await page.evaluate(() => document.fonts.ready)
@@ -93,8 +93,43 @@ try {
   }
   for (const width of [320, 768, 1280]) {
     await page.setViewportSize({ width, height: 820 })
+    await page.emulateMedia({ reducedMotion: width === 768 ? 'reduce' : 'no-preference' })
     await page.reload()
     await see('Simulated agents · No GitHub access')
+    await see('Needs attention')
+    await page.locator('.gate .lucide-triangle-alert').waitFor()
+    assert.equal(await page.locator('.lane').count(), 6)
+    assert.equal(
+      await page
+        .locator('.signal')
+        .first()
+        .evaluate((el) => getComputedStyle(el).animationName),
+      width === 768 ? 'none' : 'travel',
+    )
+    await demoShot('branch-alert', width)
+    for (const name of ['Blue', 'Gold']) {
+      await click('Keep ' + name)
+      await see('Checks passed')
+      assert.equal(await page.locator('.signal').count(), 5)
+      await page
+        .locator('.withdrawn')
+        .getByText(name === 'Blue' ? /Gold/ : /Blue/)
+        .first()
+        .waitFor()
+      if (name === 'Blue') await click('Replay branches')
+    }
+    await page.locator('.gate .lucide-check').waitFor()
+    await page.locator('.flow-map').evaluate((map) =>
+      Promise.all(
+        map
+          .getAnimations({ subtree: true })
+          .filter((a) => a.animationName === 'connect')
+          .map((a) => a.finished),
+      ),
+    )
+    await demoShot('branch-pass', width)
+    await click('Try reservations')
+    await see('Two agents, one file')
     await click('Reserve for Gold')
     await see('Reservation blocked')
     await demoShot('conflict', width)
@@ -127,12 +162,15 @@ try {
     await click('First run')
     await see('34.12 s')
     await click('Replay demo')
+    await see('Needs attention')
+    await click('Reservations')
     await see('Blue has the file')
     await click('Combined changes')
     await see('Run combined test')
     await click('Restart')
-    await see('Blue has the file')
+    await see('Needs attention')
   }
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
   assert.deepEqual(demoRequests, [])
   page.off('request', watchDemo)
   await page.getByRole('link', { name: 'Exit demo' }).click()
@@ -184,7 +222,7 @@ try {
   await shot('overview')
   const beforeDemo = await page.evaluate(() => localStorage.repo)
   await shortcuts.getByRole('link', { name: 'Try Relay' }).click()
-  await see('Two agents, one file')
+  await see('Six branches, one review')
   page.on('request', watchDemo)
   assert.equal(await page.getByText('sample-team/shopping-cart').count(), 0)
   await click('Benchmarks')

@@ -49,8 +49,11 @@ To see how a free team handles a new commit, follow the [two-agent rehearsal](..
 ## Public walkthrough
 
 Build with `npm run build`, then run `node tests/free-browser.mjs` with Chrome installed.
-The public free service serves `/demo` from its own HTML entry point. The two agents,
-file handoff and checkout calculations are illustrative and run entirely in the browser.
+The public free service serves `/demo` from its own HTML entry point. The six-branch
+review, two agents, file handoff and checkout calculations run entirely in the browser.
+Keeping one shipping change withdraws the other in the animation only. The green check
+means the simulated review passed. Relay never merges or closes real branches here.
+The browser test checks both choices, replay and reduced motion.
 The test exercises both resolutions, resets, mobile layouts and the return to an existing workspace.
 
 The benchmarks are a fixed snapshot of the December 2026 checkout experiment on base
