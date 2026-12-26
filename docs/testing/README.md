@@ -49,11 +49,12 @@ To see how a free team handles a new commit, follow the [two-agent rehearsal](..
 ## Public walkthrough
 
 Build with `npm run build`, then run `node tests/free-browser.mjs` with Chrome installed.
-The public free service serves `/demo` from its own HTML entry point. The six-branch
-review, two agents, file handoff and checkout calculations run entirely in the browser.
-Keeping one shipping change withdraws the other in the animation only. The green check
-means the simulated review passed. Relay never merges or closes real branches here.
-The browser test checks both choices, replay and reduced motion.
+The public free service serves `/demo` from its own HTML entry point. Its Agent map uses
+the four sample proposals #248 through #245 from `server/demo.js`. Select an agent,
+branch or status to inspect the example. Reusing the token rotation in #247 clears
+the overlap with #244 and finishes the pending Cursor check in this scripted replay.
+The green checks show simulated results. No agent runs and no branch is merged.
+The browser test checks the map, replay and reduced motion.
 The test exercises both resolutions, resets, mobile layouts and the return to an existing workspace.
 
 The benchmarks are a fixed snapshot of the December 2026 checkout experiment on base

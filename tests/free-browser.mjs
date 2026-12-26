@@ -84,7 +84,7 @@ try {
   }
   page.on('request', watchDemo)
   await demoLink.click()
-  await see('Six branches, one review')
+  await see('Four agents, one repository')
   const click = (name) => page.getByRole('button', { name, exact: true }).click()
   const demoShot = async (name, width) => {
     await page.evaluate(() => document.fonts.ready)
@@ -96,38 +96,57 @@ try {
     await page.emulateMedia({ reducedMotion: width === 768 ? 'reduce' : 'no-preference' })
     await page.reload()
     await see('Simulated agents · No GitHub access')
-    await see('Needs attention')
-    await page.locator('.gate .lucide-triangle-alert').waitFor()
-    assert.equal(await page.locator('.lane').count(), 6)
-    assert.equal(
+    await see('Codex is blocked by an overlap')
+    assert.equal(await page.locator('.map-agent').count(), 4)
+    assert.ok(
       await page
-        .locator('.signal')
-        .first()
-        .evaluate((el) => getComputedStyle(el).animationName),
-      width === 768 ? 'none' : 'travel',
+        .locator('.map-canvas img')
+        .evaluateAll((images) => images.every((image) => image.naturalWidth > 0)),
     )
-    await demoShot('branch-alert', width)
-    for (const name of ['Blue', 'Gold']) {
-      await click('Keep ' + name)
-      await see('Checks passed')
-      assert.equal(await page.locator('.signal').count(), 5)
+    assert.ok(
       await page
-        .locator('.withdrawn')
-        .getByText(name === 'Blue' ? /Gold/ : /Blue/)
-        .first()
-        .waitFor()
-      if (name === 'Blue') await click('Replay branches')
-    }
-    await page.locator('.gate .lucide-check').waitFor()
-    await page.locator('.flow-map').evaluate((map) =>
-      Promise.all(
-        map
-          .getAnimations({ subtree: true })
-          .filter((a) => a.animationName === 'connect')
-          .map((a) => a.finished),
-      ),
+        .locator('.map-check')
+        .evaluateAll((buttons) =>
+          buttons.every(
+            (button) =>
+              getComputedStyle(button.querySelector('path')).stroke === getComputedStyle(button).color,
+          ),
+        ),
     )
-    await demoShot('branch-pass', width)
+    assert.equal(await page.locator('.map-check.Verified').count(), 2)
+    assert.equal(await page.locator('.map-track .pending').count(), 2)
+    assert.equal(await page.locator('.map-track circle').first().isVisible(), width !== 768)
+    await demoShot('map-blocked', width)
+    await click('Claude Code')
+    await see('Claude Code · #248 · Verified')
+    await click('#245 feat/order-email')
+    await see('Gemini · #245 · Verified')
+    await click('Cursor · Verifying')
+    await see('Cursor · #246 · Verifying')
+    await click('Review Codex overlap')
+    await see('Codex · #247 · Blocked')
+    await click('Expand map')
+    await demoShot('map-expanded', width)
+    await click('Shrink map')
+    await click('main')
+    await see('2 of 4 checks passed')
+    await click('Use one rotation path')
+    await see('Verifying Codex and Cursor')
+    assert.equal(await page.locator('.map-check.Verifying').count(), 2)
+    await see('All four changes verified')
+    assert.equal(await page.locator('.map-check.Verified').count(), 4)
+    assert.equal(await page.locator('.map-track .pending').count(), 0)
+    await page
+      .locator('.map-canvas')
+      .evaluate((map) => Promise.all(map.getAnimations({ subtree: true }).map((a) => a.finished)))
+    await demoShot('map-verified', width)
+    await click('Replay map')
+    await see('Codex is blocked by an overlap')
+    await click('Use one rotation path')
+    await click('Restart')
+    await see('Codex is blocked by an overlap')
+    await click('Use one rotation path')
+    await see('All four changes verified')
     await click('Try reservations')
     await see('Two agents, one file')
     await click('Reserve for Gold')
@@ -162,13 +181,13 @@ try {
     await click('First run')
     await see('34.12 s')
     await click('Replay demo')
-    await see('Needs attention')
+    await see('Codex is blocked by an overlap')
     await click('Reservations')
     await see('Blue has the file')
     await click('Combined changes')
     await see('Run combined test')
     await click('Restart')
-    await see('Needs attention')
+    await see('Codex is blocked by an overlap')
   }
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   assert.deepEqual(demoRequests, [])
@@ -177,7 +196,7 @@ try {
   await see('Coordinate your coding agents')
   assert.deepEqual(await db.all('select id from repos'), [])
   console.log(
-    'Standalone demo passed at 320, 768 and 1280 px, with both resolutions and benchmark comparisons.',
+    'Standalone demo passed at 320, 768 and 1280 px, including Agent Map checks, replay, both reservations and benchmark comparisons.',
   )
   assert.equal((await page.request.get(origin + '/api/compare')).status(), 401)
   const profile = { login: 'sam', userId: '1', repos: [], installationState: 'missing' }
@@ -222,7 +241,7 @@ try {
   await shot('overview')
   const beforeDemo = await page.evaluate(() => localStorage.repo)
   await shortcuts.getByRole('link', { name: 'Try Relay' }).click()
-  await see('Six branches, one review')
+  await see('Four agents, one repository')
   page.on('request', watchDemo)
   assert.equal(await page.getByText('sample-team/shopping-cart').count(), 0)
   await click('Benchmarks')

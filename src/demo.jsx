@@ -7,6 +7,10 @@ import {
   ChartNoAxesColumn,
   Check,
   CircleAlert,
+  Expand,
+  Shrink,
+  GitPullRequest,
+  LoaderCircle,
   FileCode2,
   GitCompare,
   GitBranch,
@@ -16,12 +20,17 @@ import {
   ShieldCheck,
   TriangleAlert,
 } from 'lucide-react'
+import claude from '@lobehub/icons-static-svg/icons/claude-color.svg'
+import codex from '@lobehub/icons-static-svg/icons/openai.svg'
+import cursor from '@lobehub/icons-static-svg/icons/cursor.svg'
+import gemini from '@lobehub/icons-static-svg/icons/gemini-color.svg'
+import github from '@lobehub/icons-static-svg/icons/github.svg'
 import '@fontsource-variable/inter'
 import '@fontsource-variable/jetbrains-mono'
 import './demo.css'
 
 const chapters = [
-  ['Branch flow', GitMerge],
+  ['Agent map', GitMerge],
   ['Reservations', LockKeyhole],
   ['Combined changes', GitCompare],
   ['Benchmarks', ChartNoAxesColumn],
@@ -43,12 +52,12 @@ function Worker({ name, task, state, tone, children }) {
   )
 }
 
-function Decision({ title, note, warning, children }) {
-  const Icon = warning ? CircleAlert : ShieldCheck
+function Decision({ title, note, warning, checking, children }) {
+  const Icon = checking ? LoaderCircle : warning ? CircleAlert : ShieldCheck
   return (
     <div className="decision">
       <div className="message" role="status">
-        <Icon className={warning ? 'warn' : 'ok'} size={23} />
+        <Icon className={checking ? 'Verifying' : warning ? 'warn' : 'ok'} size={23} />
         <div>
           <h2>{title}</h2>
           <p>{note}</p>
@@ -68,100 +77,206 @@ function Next({ onClick, children }) {
   )
 }
 
-const branches = [
-  ['Search', '#3cdbcd'],
-  ['Cart', '#9c92ff'],
-  ['Blue', '#5bb8ff'],
-  ['Gold', '#ffbf57'],
-  ['Receipts', '#f58fc4'],
-  ['Tests', '#b6e573'],
+const changes = [
+  {
+    name: 'Claude Code',
+    logo: claude,
+    color: '#8963ee',
+    number: 248,
+    branch: 'fix/checkout-timeout',
+    note: 'Refresh the checkout session before it expires and preserve the cart.',
+  },
+  {
+    name: 'Codex',
+    logo: codex,
+    color: '#4987fa',
+    number: 247,
+    branch: 'feat/token-rotation',
+    note: 'Both #247 and #244 rotate the same sign-in token. Keep rotation in #247 and have #244 reuse it.',
+  },
+  {
+    name: 'Cursor',
+    logo: cursor,
+    color: '#f4a144',
+    number: 246,
+    branch: 'perf/image-loading',
+    note: 'Compare the new image loader with the other proposed changes before clearing it for review.',
+  },
+  {
+    name: 'Gemini',
+    logo: gemini,
+    color: '#23b795',
+    number: 245,
+    branch: 'feat/order-email',
+    note: 'Add the order summary and delivery estimate to the confirmation email. Only email templates changed.',
+  },
 ]
+const checks = { Verified: Check, Verifying: LoaderCircle, Blocked: TriangleAlert }
 
-function BranchFlow({ keep, set, next }) {
-  const status = keep ? 'Checks passed' : 'Needs attention'
+function MapLane({ change, index, status, inspect }) {
+  const { name, logo, color, number, branch } = change
+  const y = 30 + index * 60,
+    bend = index % 2 ? 10 : -10
+  const path = `M 0 ${y} H 50 C 110 ${y} 104 ${y + bend} 158 ${y + bend} S 195 ${y} 255 ${y} H 683`
+  const tail = `M 683 ${y} C 825 ${y} 765 120 945 120 H 1000`
+  const Icon = checks[status]
+  return (
+    <div className="map-lane" style={{ '--line-color': color, '--y': y + 'px', '--bend': bend + 'px' }}>
+      <div className="map-track">
+        <svg
+          width="100%"
+          height="100%"
+          viewBox="0 0 1000 240"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <path d={path} />
+          <path key={status} d={tail} className={status === 'Verified' ? 'connected' : 'pending'} />
+          <circle r="5">
+            <animateMotion dur={1.8 + index * 0.2 + 's'} path={path} repeatCount="2" fill="freeze" />
+          </circle>
+        </svg>
+        <i style={{ left: '15.8%', top: 'calc(var(--y) + var(--bend))' }} />
+        {index % 2 === 0 && <i style={{ left: '6%' }} />}
+        <i style={{ left: '57%' }} />
+        <button
+          className={'map-check ' + status}
+          aria-label={name + ' · ' + status}
+          title={status}
+          onClick={inspect}
+        >
+          <Icon key={status} size={17} />
+        </button>
+      </div>
+      <button className="map-agent" onClick={inspect}>
+        <img src={logo} alt="" width="20" height="20" />
+        {name}
+      </button>
+      <button className="map-pr" aria-label={'#' + number + ' ' + branch} onClick={inspect}>
+        <GitPullRequest size={15} />
+        <b>#{number}</b>
+        <span>{branch}</span>
+      </button>
+    </div>
+  )
+}
+
+function AgentMap({ phase, set, next }) {
+  const [selected, select] = useState(null)
+  const [expanded, expand] = useState(false)
+  const running = phase === 'checking',
+    done = phase === 'verified'
+  const states = [
+    'Verified',
+    done ? 'Verified' : running ? 'Verifying' : 'Blocked',
+    done ? 'Verified' : 'Verifying',
+    'Verified',
+  ]
+  const change = changes[selected]
+  const title = done
+    ? 'All four changes verified'
+    : running
+      ? 'Verifying Codex and Cursor'
+      : 'Codex is blocked by an overlap'
+  const note = done
+    ? 'Only #247 rotates the token. Cursor’s image loader also passed. The team can now review all four changes.'
+    : running
+      ? 'Checking the shared sign-in fix and finishing the image loader review.'
+      : changes[1].note
+  function update(value) {
+    select(null)
+    set(value)
+  }
   return (
     <>
       <div className="headline">
-        <h1>Six branches, one review</h1>
-        <p>Follow six proposed changes to main. Two agents picked the same issue.</p>
+        <h1>Four agents, one repository</h1>
+        <p>Select an agent, branch or check to inspect its proposed change.</p>
       </div>
-      <div className="stage">
-        <div className={'flow' + (keep ? ' cleared' : '')}>
-          <div className="flow-bar">
-            <GitBranch size={16} /> storefront
-            <strong role="status">
-              {keep ? <Check size={16} /> : <TriangleAlert size={16} />}
-              {status}
-            </strong>
+      <div className="stage map-stage">
+        <div className="map-heading">
+          <h2>Agent map</h2>
+          <span className="map-demo">Demo</span>
+          <div className="map-key">
+            {Object.keys(checks).map((label) => (
+              <span className={label} key={label}>
+                {label}
+              </span>
+            ))}
           </div>
-          <div className="flow-map" key={keep}>
-            <div className="lanes">
-              {branches.map(([name, color], i) => {
-                const duplicate = name === 'Blue' || name === 'Gold'
-                const removed = duplicate && keep && name !== keep
-                const y = 20 + i * 40
-                const start = 13 + (i % 3) * 8
-                const path = `M 0 ${y} H ${start} C ${start + 31} ${y}, 52 120, 88 120 H 100`
-                return (
-                  <div
-                    key={name}
-                    className={'lane' + (removed ? ' withdrawn' : '')}
-                    style={{ '--lane': color, '--delay': i * 90 + 'ms' }}
-                  >
-                    <span className="lane-label">
-                      {duplicate ? <Bot size={17} /> : <GitBranch size={16} />}
-                      {name}
-                      {duplicate && <small>{removed ? 'Closed' : '#18'}</small>}
-                    </span>
-                    <div className="rail">
-                      <svg viewBox="0 0 100 240" preserveAspectRatio="none" aria-hidden="true">
-                        <path d={path} />
-                        {!removed && <path d={path} className="signal" />}
-                      </svg>
-                      <i style={{ marginLeft: start + '%' }} />
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-            <div className="gate" aria-hidden="true">
-              {keep ? <Check /> : <TriangleAlert />}
-            </div>
-            <div className="trunk" aria-hidden="true" />
-            <code className="target">
-              <GitMerge size={16} />
-              main
-            </code>
-          </div>
+          <button
+            aria-expanded={expanded}
+            aria-label={expanded ? 'Shrink map' : 'Expand map'}
+            onClick={() => expand(!expanded)}
+          >
+            {expanded ? <Shrink size={16} /> : <Expand size={16} />}
+          </button>
         </div>
+        <div className="map-canvas">
+          {changes.map((item, i) => (
+            <MapLane
+              key={item.name}
+              index={i}
+              change={item}
+              status={states[i]}
+              inspect={() => select(i)}
+            />
+          ))}
+          <button className="map-main" onClick={() => select('main')}>
+            <img src={github} alt="" width="20" height="20" />
+            main
+          </button>
+        </div>
+        {expanded && (
+          <div className="map-list">
+            {changes.map(({ name, number, branch }, i) => (
+              <button key={name} onClick={() => select(i)}>
+                {name} #{number} <code>{branch}</code>
+                <strong>{states[i]}</strong>
+              </button>
+            ))}
+          </div>
+        )}
         <Decision
-          warning={!keep}
-          title={keep ? 'Five branches ready for review' : 'Blue and Gold both claimed #18'}
-          note={
-            keep
-              ? keep + ' keeps the shipping fix. The duplicate branch is closed in this simulation.'
-              : 'Both changes add the same shipping fee. Choose one to keep and rerun the checks.'
+          title={
+            change
+              ? change.name + ' · #' + change.number + ' · ' + states[selected]
+              : selected === 'main'
+                ? states.filter((s) => s === 'Verified').length + ' of 4 checks passed'
+                : title
           }
+          note={
+            change
+              ? change.branch +
+                ' — ' +
+                ((selected === 1 || selected === 2) && (done || running) ? note : change.note)
+              : note
+          }
+          warning={change ? states[selected] === 'Blocked' : !done}
+          checking={change ? states[selected] === 'Verifying' : running}
         >
-          {keep ? (
+          {done ? (
             <>
               <Next onClick={next}>Try reservations</Next>
-              <button onClick={() => set(null)}>
+              <button onClick={() => update('blocked')}>
                 <RotateCcw size={16} />
-                Replay branches
+                Replay map
               </button>
             </>
+          ) : running ? (
+            <button disabled>
+              <LoaderCircle className="Verifying" size={16} />
+              Checking changes…
+            </button>
+          ) : change && selected !== 1 ? (
+            <Next onClick={() => select(1)}>Review Codex overlap</Next>
           ) : (
-            ['Blue', 'Gold'].map((name) => (
-              <button className={name === 'Blue' ? 'primary' : ''} key={name} onClick={() => set(name)}>
-                Keep {name}
-              </button>
-            ))
+            <Next onClick={() => update('checking')}>Use one rotation path</Next>
           )}
         </Decision>
       </div>
       <p className="caption">
-        Simulated review only. Relay reports checks to GitHub. Your team decides what to merge.
+        Simulated checks only. Relay reports results to GitHub. Your team decides what to merge.
       </p>
     </>
   )
@@ -451,7 +566,12 @@ function Benchmarks({ replay }) {
 
 function Demo() {
   const [chapter, go] = useState(0)
-  const [keep, choose] = useState(null)
+  const [phase, setPhase] = useState('blocked')
+  useEffect(() => {
+    if (phase !== 'checking') return
+    const timer = setTimeout(() => setPhase('verified'), 1400)
+    return () => clearTimeout(timer)
+  }, [phase])
   const [replay, restart] = useState(0)
   const [reservation, reserve] = useState('ready')
   const [discount, calculate] = useState('ready')
@@ -460,7 +580,7 @@ function Demo() {
   }, [chapter])
   function reset() {
     window.scrollTo(0, 0)
-    choose(null)
+    setPhase('blocked')
     restart((n) => n + 1)
     reserve('ready')
     calculate('ready')
@@ -482,7 +602,7 @@ function Demo() {
           </a>
         </div>
       </header>
-      <main>
+      <main className={chapter === 0 ? 'map-page' : ''}>
         <nav aria-label="Demo sections">
           {chapters.map(([name, Icon], i) => (
             <button key={name} aria-pressed={i === chapter} onClick={() => go(i)}>
@@ -503,7 +623,7 @@ function Demo() {
             </button>
           )}
         </div>
-        {chapter === 0 && <BranchFlow key={replay} keep={keep} set={choose} next={() => go(1)} />}
+        {chapter === 0 && <AgentMap key={replay} phase={phase} set={setPhase} next={() => go(1)} />}
         {chapter === 1 && <Reservation step={reservation} set={reserve} next={() => go(2)} />}
         {chapter === 2 && <Discount step={discount} set={calculate} next={() => go(3)} />}
         {chapter === 3 && <Benchmarks replay={reset} />}
