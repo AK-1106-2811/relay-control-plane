@@ -11,7 +11,7 @@ async function call(op, input = {}) {
   const { id: requestedId, ...body } = input
   const id = typeof requestedId === 'string' ? requestedId.toLowerCase() : undefined
   const list = op === 'list' || op === 'status' || op === 'run_status',
-    create = op === 'reserve' || op === 'request_run'
+    create = op === 'reserve' || op === 'request_run' || op === 'next'
   if (
     !create &&
     !list &&
@@ -20,15 +20,19 @@ async function call(op, input = {}) {
   )
     throw Error('Expected a lease UUID')
   const path = list || create ? '' : '/' + id + '/' + op
+  if (op === 'status' && requestedId !== undefined && !/^[0-9a-f-]{36}$/.test(id))
+    throw Error('Expected a lease UUID')
   if (op === 'run_status' && !/^[0-9a-f-]{36}$/.test(id)) throw Error('Expected a run UUID')
   const route =
-    op === 'run_status'
-      ? '/v1/runs/' + id
-      : op === 'request_run'
-        ? '/v1/runs'
-        : op === 'status'
-          ? '/v1/status'
-          : '/v1/leases' + path
+    op === 'next'
+      ? '/v1/next'
+      : op === 'run_status'
+        ? '/v1/runs/' + id
+        : op === 'request_run'
+          ? '/v1/runs'
+          : op === 'status'
+            ? '/v1/status' + (id ? '/' + id : '')
+            : '/v1/leases' + path
   const res = await fetch(url.origin + route, {
     method: list ? 'GET' : 'POST',
     redirect: 'error',
@@ -41,6 +45,8 @@ async function call(op, input = {}) {
     result.instructions =
       'Wait for relay_status to return WORK and a branch for this request ID. Do not edit while waiting.'
   if (!res.ok) throw Object.assign(Error(result.error), { result, code: res.status === 409 ? 3 : 1 })
+  if (op === 'next' && (!result.lease?.id || !Array.isArray(result.alerts)))
+    throw Error('No confirmed assignment. Check status before continuing.')
   if (
     op === 'check' &&
     (result.allowed !== true ||
@@ -89,6 +95,16 @@ async function call(op, input = {}) {
 const id = { type: 'string', description: 'Lease UUID' }
 const ttl = { type: 'integer', minimum: 5, maximum: 1440, description: 'Minutes from now' }
 const tools = [
+  ...(process.env.RELAY_TASKS_FILE
+    ? [
+        [
+          'next',
+          'Reserve one available issue and publish its plan from the configured task file. Read alerts and run relay_check before editing.',
+          {},
+          [],
+        ],
+      ]
+    : []),
   [
     'intent',
     'Declare planned changes for an active lease. To replace or clear a plan, include intentVersion from status. On conflict reread the plan. Advisory only.',
@@ -141,7 +157,7 @@ const tools = [
   [
     'status',
     'Read coordination decisions before editing. Obey STOP and WAIT. After stopping, acknowledge the pause with relay_ack.',
-    {},
+    { id },
     [],
   ],
   [
@@ -228,7 +244,10 @@ async function mcp() {
     else if (method === 'tools/list') result = { tools }
     else if (method === 'tools/call' && tools.some((t) => t.name === params?.name)) {
       try {
-        const value = await call(params.name.slice(6), params.arguments)
+        const value =
+          params.name === 'relay_next'
+            ? await nextTask(process.env.RELAY_TASKS_FILE)
+            : await call(params.name.slice(6), params.arguments)
         result = { content: [{ type: 'text', text: JSON.stringify(value) }] }
       } catch (e) {
         result = {
@@ -243,8 +262,20 @@ async function mcp() {
     write({ id, result })
   }
 }
+async function nextTask(file) {
+  if (!file) throw Error('Provide a tasks JSON file.')
+  const text = await readFile(file, 'utf8')
+  let plan
+  try {
+    plan = JSON.parse(text.replace(/^\uFEFF/, ''))
+  } catch {
+    throw Error('Invalid task file. Expected JSON.')
+  }
+  return call('next', plan)
+}
 try {
   if (action === 'mcp') await mcp()
+  else if (action === 'next') console.log(JSON.stringify(await nextTask(args[0])))
   else if (action === 'intent') {
     const { claims, intentVersion } = JSON.parse(await readFile(args[1], 'utf8'))
     console.log(JSON.stringify(await call('intent', { id: args[0], claims, intentVersion }), null, 2))
@@ -278,7 +309,7 @@ try {
     if (result.waiting) process.exitCode = 4
   } else {
     console.error(
-      'Usage: node bin/relay.js intent UUID PLAN.json | request-run INTENT.json | run-status UUID | reserve ISSUE PATH... | list | status | check UUID BRANCH FILE... | ack UUID PAUSE_ID | cancel UUID | renew UUID [minutes] | release UUID | mcp',
+      'Usage: node bin/relay.js next TASKS.json | intent UUID PLAN.json | request-run INTENT.json | run-status UUID | reserve ISSUE PATH... | list | status [UUID] | check UUID BRANCH FILE... | ack UUID PAUSE_ID | cancel UUID | renew UUID [minutes] | release UUID | mcp',
     )
     process.exitCode = 2
   }

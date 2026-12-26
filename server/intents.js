@@ -2,7 +2,7 @@
 import { z } from 'zod'
 import { fail } from './db.js'
 
-const claim = z
+export const claim = z
   .object({
     kind: z.enum(['api', 'symbol', 'table', 'rule', 'config', 'event']),
     key: z
@@ -91,13 +91,18 @@ export async function withAlerts(db, agent, tasks) {
   return annotate(active, tasks)
 }
 
-export async function publish(db, repo, agent, id, body) {
-  const data = input.parse(body)
-  const claims = data.claims.map(canonical)
+export function normalizeClaims(items) {
+  const claims = items.map(canonical)
   if (claims.some((c) => c.key.length > 120))
     fail(400, 'API paths must fit in 120 characters including the leading slash.')
   if (new Set(claims.map((c) => c.kind + ':' + c.key)).size !== claims.length)
     fail(400, 'Declare one operation per resource.')
+  return claims
+}
+
+export async function publish(db, repo, agent, id, body) {
+  const data = input.parse(body)
+  const claims = normalizeClaims(data.claims)
   const args = [claims.length ? JSON.stringify(claims) : null, repo, agent, z.uuid().parse(id)]
   const active = `repo=$2 and agent=$3 and id=$4 and not controlled
     and released is null and expires>clock_timestamp()`

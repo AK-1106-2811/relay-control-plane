@@ -148,7 +148,7 @@ export async function acknowledge(db, repo, agent, leaseId, input) {
 
 export async function instructions(db, agent, leaseId = null) {
   const leases = await db.all(
-    `select l.id,l.issue,l.branch,l.expires,l.paths,l.section,l.intent_version as "intentVersion",p.num,p.status,h.reason,h.keep,
+    `select l.id,l.issue,l.branch,l.expires,l.paths,l.section,l.intent is not null as planned,l.intent_version as "intentVersion",p.num,p.status,h.reason,h.keep,
  h.pause_id as "pauseId",h.receipts->l.id::text->>'at' as "acknowledgedAt",
  p.sha as commit,p.detail->>'digest' as digest,p.detail->'request'->>'id' as request_id,
  case when p.status='Changes requested' and h.num is null and l.released is null and l.expires>clock_timestamp()
@@ -171,7 +171,9 @@ export async function instructions(db, agent, leaseId = null) {
       )
     return task
   })
-  await withAlerts(db, agent, tasks)
+  const planned = tasks.filter((task) => task.planned)
+  for (const task of tasks) delete task.planned
+  await withAlerts(db, agent, planned)
   if (leaseId && tasks.length) return tasks
   const waiting = await db.all(
     "select id,issue,paths,section,expires,'WAIT' as action,'Waiting for a reservation' as reason from waitlist where agent=$1 and expires>clock_timestamp() and ($2::uuid is null or id=$2)",

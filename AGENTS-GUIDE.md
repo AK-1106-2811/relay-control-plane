@@ -33,6 +33,37 @@ node bin/relay.js release LEASE_UUID
 
 The reserve command prints the UUID, branch and expiration. Create the returned branch from an up-to-date base after acquisition. Use the exact closing reference in the PR body. Set `RELAY_REQUEST_KEY` to a stable per-attempt identifier when retrying a lost reservation response. Change that identifier when starting a new assignment. Exit code 3 means collision, 1 means failure.
 
+## Start an independent issue when the first one is busy
+
+If two discounts need the same pricing function, a worker waiting for pricing can still handle a separate reporting issue. Give RELAY an ordered list of **independent, approved issues**. Each issue must be safe to start on its own. Keep work that must ship together in a single reservation. RELAY never splits an issue automatically.
+
+Save a local `tasks.json` outside the working tree. Use real issue numbers and list all the files needed for each issue, including tests.
+
+```json
+{
+  "requestKey": "worker2-round1",
+  "tasks": [
+    {
+      "issue": 41,
+      "paths": ["pricing.mjs", "pricing.test.mjs"],
+      "claims": [{ "kind": "symbol", "key": "calculate", "op": "change" }]
+    },
+    {
+      "issue": 42,
+      "paths": ["report.mjs", "report.test.mjs"],
+      "claims": [{ "kind": "symbol", "key": "csv", "op": "change" }]
+    }
+  ]
+}
+```
+
+1. Run `node bin/relay.js next /path/to/tasks.json`. The adapter sends the file to RELAY. Keep credentials and code out of it. With MCP, configure `RELAY_TASKS_FILE` to point to the file before starting the adapter. The optional `relay_next` tool takes no arguments. The runner controls the file.
+2. RELAY reserves the first available issue and publishes only its plan in the same transaction. Check the returned issue, branch, deadline and alerts. An unavailable issue stays on your list without joining the waiting list. If all choices are blocked, the command exits with code 3 and `WAIT`. Do not edit. For a guaranteed place in line use the ordinary reservation with waiting enabled.
+3. Use `node bin/relay.js status LEASE_UUID` or `relay_status` with an `id` for that assignment. Omit the ID to review all work, including other pauses and queued issues. Follow the normal branch setup and run `check` on the actual branch and files immediately before every edit or push. Selection alone never authorizes editing.
+4. Retry a lost response with the same file and key. The same active assignment is returned even if earlier work becomes available. Do not reuse the key after changing a plan or releasing work. Remove finished issues and set a fresh key for the next selection. The list is local and RELAY does not track completion for you.
+
+Use up to eight distinct issues, 80 paths in total and 1–20 claims per issue. The usual section, linked-file, pause and queue rules apply. Claims flag shared resources but do not establish task independence. The ordinary reserve command still works. Managed-only repositories require managed runs.
+
 ## Two agents in one file
 
 Whole-file reservations remain the default. For independent functions in the same file, give each worker a different issue and its own checkout. Both must name one section on that exact file. In the UI choose **New lease → Shared file section**. With MCP pass a `section` to `relay_reserve`. In the CLI set `RELAY_SECTION` only for the reservation command. For example, two workers can reserve `labels.js` for `badge` and `zone`. Use simple names like function identifiers. Never share an editor buffer or checkout.

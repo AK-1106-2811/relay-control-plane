@@ -21,6 +21,7 @@ import {
   addAgent,
   rotateKey,
   reserve,
+  reserveNext,
   release,
   snapshot,
   revoke,
@@ -486,6 +487,13 @@ export function application(
   app.get('/v1/status', async (req, res) =>
     res.json(await req.workspace((t) => instructions(t, req.owner))),
   )
+  app.get('/v1/status/:id', async (req, res) =>
+    res.json(await req.workspace((t) => instructions(t, req.owner, z.uuid().parse(req.params.id)))),
+  )
+  app.post('/v1/next', async (req, res) => {
+    const result = await req.workspace((t) => reserveNext(t, req.repo.id, req.owner, req.body))
+    res.status(result.error ? 409 : 200).json(result)
+  })
   app.post('/v1/leases/:id/ack', async (req, res) =>
     res.json(
       await req.workspace((t) => acknowledge(t, req.repo.id, req.owner, req.params.id, req.body)),

@@ -1,4 +1,4 @@
-import { annotate } from './intents.js'
+import { annotate, claim, normalizeClaims, publish } from './intents.js'
 import { randomUUID } from 'node:crypto'
 import { usage } from './meter.js'
 import { z } from 'zod'
@@ -123,10 +123,118 @@ export async function revoke(db, repo, id) {
   await log(db, repo, 'agent', a.name + ' revoked and leases released')
   if (repo !== 'demo') await enqueue(db, repo)
 }
-export async function reserve(db, repo, input, owner = null, renew = null, controlled = false) {
+async function reservationConfig(db, repo, controlled) {
   const config = await lock(db, repo)
   if (config.managed_only && !controlled) fail(423, 'Managed runs only. Submit an intent for approval.')
   if (config.paused) fail(423, 'New leases and renewals are paused')
+  return config
+}
+async function eligibleAgent(db, repo, agent) {
+  const a = await db.one(
+    'select name from agents where id=$1 and repo=$2 and not revoked and (key_expires is null or key_expires>clock_timestamp())',
+    [agent, repo],
+  )
+  if (!a) fail(403, 'Agent unavailable or key expired')
+  return a
+}
+function scope(data, controlled = false) {
+  const paths = [...new Set(data.paths.map(normalize))].sort()
+  if (data.section && (controlled || paths.length !== 1 || paths[0].endsWith('/')))
+    fail(400, 'Separate sections require one ordinary file and an independent branch.')
+  return paths
+}
+async function occupied(db, repo) {
+  const active = await db.all(
+    `select l.id,l.issue,l.paths,l.section,l.expires,a.name from leases l join agents a on a.id=l.agent
+ where l.repo=$1 and l.released is null and l.expires>clock_timestamp()`,
+    [repo],
+  )
+  const rules = await db.all('select * from rules where repo=$1', [repo])
+  return { active, rules }
+}
+
+async function pendingAfterHandoff(db, repo) {
+  // A repository lock prevents a new waiter between this check and allocation.
+  if (!(await db.one('select 1 from waitlist where repo=$1', [repo]))) return []
+  await handoff(db, repo)
+  return pending(db, repo)
+}
+
+const selection = z
+  .object({
+    requestKey: spec.shape.requestKey.unwrap(),
+    ttl: duration.optional(),
+    tasks: z
+      .array(
+        spec.pick({ issue: true, paths: true, section: true }).extend({
+          claims: z.array(claim).min(1).max(20),
+        }),
+      )
+      .min(1)
+      .max(8),
+  })
+  .strict()
+
+// Pick one complete, independent issue under the ordinary repository lock.
+// Never trim a blocked scope or create a second queue entry for a skipped task.
+export async function reserveNext(db, repo, agent, input) {
+  const data = selection.parse(input)
+  if (data.tasks.reduce((n, t) => n + t.paths.length, 0) > 80)
+    fail(400, 'Provide at most 80 paths across all tasks.')
+  const tasks = data.tasks.map((task) => ({
+    ...task,
+    paths: scope(task),
+    claims: normalizeClaims(task.claims),
+  }))
+  if (new Set(tasks.map((t) => t.issue)).size !== tasks.length)
+    fail(400, 'Provide distinct issues for independent work.')
+  const config = await reservationConfig(db, repo, false)
+  const { name } = await eligibleAgent(db, repo, agent)
+  // The colon is outside the namespace of ordinary reservation keys.
+  const requestKey = 'next:' + data.requestKey
+  const prior = await db.one(
+    `select *,expires>clock_timestamp() and released is null as active
+     from leases where repo=$1 and agent=$2 and request_key=$3 and not controlled`,
+    [repo, agent, requestKey],
+  )
+  const held = await db.all('select issue from holds where repo=$1', [repo])
+  const onHold = (task) => held.some((h) => h.issue === task.issue)
+  let task, lease
+  if (prior) {
+    task = tasks.find((t) => t.issue === prior.issue)
+    if (
+      !task ||
+      !prior.active ||
+      prior.intent_version !== 1 ||
+      prior.section !== (task.section ?? null) ||
+      JSON.stringify(prior.paths) !== JSON.stringify(task.paths)
+    )
+      fail(409, 'Request key already used')
+    if (onHold(task)) fail(423, 'Assignment paused. Check status.', { action: 'STOP' })
+    lease = prior
+  } else {
+    const waiting = await pendingAfterHandoff(db, repo)
+    const { active, rules } = await occupied(db, repo)
+    const busy = [...active, ...waiting]
+    task = tasks.find((t) => !onHold(t) && !collision(busy, rules, t.issue, t.paths, null, t.section))
+    // Commit any handoff to older waiters even when this caller gets no work.
+    if (!task) return { error: 'No available task. Nothing reserved or queued.', action: 'WAIT' }
+    lease = (await allocate(db, repo, { ...task, agent, name, requestKey, ttl: data.ttl || config.ttl }))
+      .lease
+  }
+  // publish rejects a changed plan on retry. It runs inside the acquisition transaction.
+  const plan = await publish(db, repo, agent, lease.id, { claims: task.claims })
+  const { id, branch, issue, paths, section, expires } = lease
+  return {
+    lease: { id, branch, issue, paths, section, expires },
+    intentVersion: plan.intentVersion,
+    alerts: plan.alerts,
+    moreAlerts: !!plan.moreAlerts,
+  }
+}
+
+export async function reserve(db, repo, input, owner = null, renew = null, controlled = false) {
+  const config = await reservationConfig(db, repo, controlled)
   let old
   if (renew) {
     old = await db.one('select * from leases where repo=$1 and id=$2 and released is null', [
@@ -144,18 +252,12 @@ export async function reserve(db, repo, input, owner = null, renew = null, contr
     }
   }
   const data = spec.parse(input)
-  if (await db.one('select 1 from waitlist where repo=$1', [repo])) await handoff(db, repo)
+  const waiting = await pendingAfterHandoff(db, repo)
   if (owner && data.agent && owner !== data.agent) fail(403, 'Agent mismatch')
   const agent = owner || data.agent
   if (!agent) fail(400, 'Select an agent')
-  const a = await db.one(
-    'select name from agents where id=$1 and repo=$2 and not revoked and (key_expires is null or key_expires>clock_timestamp())',
-    [agent, repo],
-  )
-  if (!a) fail(403, 'Agent unavailable or key expired')
-  const paths = [...new Set(data.paths.map(normalize))].sort()
-  if (data.section && (controlled || paths.length !== 1 || paths[0].endsWith('/')))
-    fail(400, 'Separate sections require one ordinary file and an independent branch.')
+  const a = await eligibleAgent(db, repo, agent)
+  const paths = scope(data, controlled)
   const hold = await db.one('select reason from holds where repo=$1 and issue=$2', [repo, data.issue])
   if (hold) fail(423, hold.reason)
   if (data.requestKey) {
@@ -175,7 +277,6 @@ export async function reserve(db, repo, input, owner = null, renew = null, contr
     }
   }
 
-  const waiting = await pending(db, repo)
   const prior = waiting.find((w) => w.agent === agent)
   if (prior && (data.wait || (data.requestKey && prior.request_key === data.requestKey))) {
     if (
@@ -187,12 +288,7 @@ export async function reserve(db, repo, input, owner = null, renew = null, contr
       fail(409, 'This agent already has a waiting request. Cancel it before joining another queue.')
     return { waiting: prior, action: 'WAIT' }
   }
-  const active = await db.all(
-    `select l.id,l.issue,l.paths,l.section,l.expires,a.name from leases l join agents a on a.id=l.agent
- where l.repo=$1 and l.released is null and l.expires>clock_timestamp()`,
-    [repo],
-  )
-  const rules = await db.all('select * from rules where repo=$1', [repo])
+  const { active, rules } = await occupied(db, repo)
 
   const liveRenewal = renew && active.some((l) => l.id === renew)
   const hit = collision(active, rules, data.issue, paths, renew, data.section)
@@ -325,12 +421,7 @@ export async function handoff(db, repo) {
   await db.all('delete from waitlist where repo=$1 and expires<=clock_timestamp()', [repo])
   const queue = await pending(db, repo)
   if (config.paused || !queue.length) return
-  const active = await db.all(
-    `select l.id,l.issue,l.paths,l.section,l.expires,a.name from leases l join agents a on a.id=l.agent
- where l.repo=$1 and l.released is null and l.expires>clock_timestamp()`,
-    [repo],
-  )
-  const rules = await db.all('select * from rules where repo=$1', [repo])
+  const { active, rules } = await occupied(db, repo)
 
   const held = await db.all('select issue from holds where repo=$1', [repo])
   for (const w of queue) {
