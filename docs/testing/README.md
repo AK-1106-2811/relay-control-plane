@@ -45,3 +45,18 @@ To see how a free team handles a new commit, follow the [two-agent rehearsal](..
 - [burst.mjs](../../tests/burst.mjs) sends concurrent requests directly to the database logic. It measures contention without including internet delays.
 - [recover-job.mjs](../../tests/recover-job.mjs) processes work in a restored test database. Use the disposable setup in the workflow. Never point these exercises at a live database.
 - The historical **72 passes** apply to the local test run for `6a3b972`. The two GitHub runs checked additional steps. Neither establishes that the hosted site has been cleared or that paid services work end to end.
+
+## Public walkthrough
+
+Build with `npm run build`, then run `node tests/free-browser.mjs` with Chrome installed.
+The public free service serves `/demo` from its own HTML entry point. The two agents,
+file handoff and checkout calculations are illustrative and run entirely in the browser.
+The test exercises both resolutions, resets, mobile layouts and the return to an existing workspace.
+
+The benchmarks are a fixed snapshot of the December 2026 checkout experiment on base
+`744d2e4`. Two rounds each used nine uncoordinated and eight coordinated Codex sessions.
+Each tested repeated shipping work, a double discount, separate functions in one file
+and an unrelated pair. Token totals include cached input. The coding window measures
+only the shared-file case. Overall time sums elapsed time plus integration checks
+for all four cases. The optional estimate subtracts 37,577 tokens for the duplicated job from
+the rerun baseline only. It leaves observed timings unchanged. Keep raw logs private.

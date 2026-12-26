@@ -524,6 +524,8 @@ export function application(
   }
   app.use('/assets', express.static(resolve('dist/assets'), { index: false, redirect: false }))
   app.get('/icon.svg', (req, res) => res.sendFile(resolve('dist/icon.svg')))
+  // The public walkthrough has its own entry point. It never loads the authenticated app.
+  if (publicFree) app.get('/demo', (req, res) => res.sendFile(resolve('dist/demo.html')))
   const home = resolve('dist/index.html')
   const tag = !demo && ownershipTag(env)
   const host = tag && new URL(origin).host

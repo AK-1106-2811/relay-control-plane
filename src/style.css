@@ -1013,7 +1013,28 @@ body:has(dialog[open]) {
   padding: 16px;
   margin-bottom: 16px;
 }
-.try-actions > div {
+.demo-invite {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 12px;
+  align-items: center;
+  border: 1px solid #cec8ff;
+  border-radius: 12px;
+  padding: 14px;
+  background: #f6f5ff;
+  color: #4835bd;
+}
+.demo-invite:hover {
+  background: #eeebff;
+  border-color: #a39bf0;
+}
+.demo-invite small {
+  display: block;
+  margin-top: 3px;
+  color: #524e76;
+  line-height: 1.5;
+}
+.try-actions > div:not(.between) {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
   gap: 8px;

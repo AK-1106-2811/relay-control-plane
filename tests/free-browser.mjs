@@ -62,6 +62,85 @@ try {
   await page.goto(origin)
   await see('Coordinate your coding agents')
   await shot('welcome')
+  const demoLink = page.getByRole('link', { name: /Try Relay/ })
+  assert.equal(await demoLink.getAttribute('href'), '/demo')
+  const demoRequests = []
+  const watchDemo = (request) => {
+    const url = new URL(request.url())
+    // Antivirus injects this script into local HTML on some Windows hosts.
+    // The route above still blocks it along with all other external traffic.
+    if (
+      request.resourceType() === 'script' &&
+      url.hostname === 'gc.kis.v2.scr.kaspersky-labs.com' &&
+      /^\/[a-f0-9-]{36}\/main\.js$/i.test(url.pathname)
+    )
+      return
+    if (
+      url.origin !== origin ||
+      request.method() !== 'GET' ||
+      !/^\/(demo\/?$|assets\/|icon\.svg$)/.test(url.pathname)
+    )
+      demoRequests.push([url.hostname, url.pathname])
+  }
+  page.on('request', watchDemo)
+  await demoLink.click()
+  await see('Two agents, one file')
+  const click = (name) => page.getByRole('button', { name, exact: true }).click()
+  const demoShot = async (name, width) => {
+    await page.evaluate(() => document.fonts.ready)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name)
+    await page.screenshot({ path: dir + '/demo-' + name + '-' + width + '.png', fullPage: true })
+  }
+  for (const width of [320, 768, 1280]) {
+    await page.setViewportSize({ width, height: 820 })
+    await page.reload()
+    await see('Simulated agents · No GitHub access')
+    await click('Reserve for Gold')
+    await see('Reservation blocked')
+    await demoShot('conflict', width)
+    await click('Queue Gold')
+    await see('Gold is waiting')
+    await click('Release Blue’s file')
+    await see('Gold took over automatically')
+    await click('Try the other choice')
+    await click('Split by function')
+    await see('Both agents can work')
+    await see('checkout.js → shipping()')
+    await click('Test a discount')
+    await click('Run combined test')
+    await see('$81')
+    await demoShot('discount', width)
+    await click('Keep cart discount')
+    await see('Retest passed · $90 charged')
+    await click('Try another fix')
+    await click('Keep payment discount')
+    await see('$100')
+    await see('Retest passed · $90 charged')
+    await click('View benchmarks')
+    await see('Measured results')
+    await see('7.2% fewer tokens with Relay')
+    await see('111.42 s')
+    await see('92.06 s')
+    await demoShot('benchmarks', width)
+    await page.getByRole('checkbox').check()
+    await see('Estimate · 4.5% more tokens with Relay')
+    await click('First run')
+    await see('34.12 s')
+    await click('Replay demo')
+    await see('Blue has the file')
+    await click('Combined changes')
+    await see('Run combined test')
+    await click('Restart')
+    await see('Blue has the file')
+  }
+  assert.deepEqual(demoRequests, [])
+  page.off('request', watchDemo)
+  await page.getByRole('link', { name: 'Exit demo' }).click()
+  await see('Coordinate your coding agents')
+  assert.deepEqual(await db.all('select id from repos'), [])
+  console.log(
+    'Standalone demo passed at 320, 768 and 1280 px, with both resolutions and benchmark comparisons.',
+  )
   assert.equal((await page.request.get(origin + '/api/compare')).status(), 401)
   const profile = { login: 'sam', userId: '1', repos: [], installationState: 'missing' }
   const sign = async () => {
@@ -103,6 +182,17 @@ try {
   const shortcuts = page.getByRole('region', { name: 'Try these' })
   await shortcuts.waitFor()
   await shot('overview')
+  const beforeDemo = await page.evaluate(() => localStorage.repo)
+  await shortcuts.getByRole('link', { name: 'Try Relay' }).click()
+  await see('Two agents, one file')
+  page.on('request', watchDemo)
+  assert.equal(await page.getByText('sample-team/shopping-cart').count(), 0)
+  await click('Benchmarks')
+  assert.deepEqual(demoRequests, [])
+  page.off('request', watchDemo)
+  await page.getByRole('link', { name: 'Get started with Relay' }).click()
+  await shortcuts.waitFor()
+  assert.equal(await page.evaluate(() => localStorage.repo), beforeDemo)
   for (const [action, heading] of [
     [/Connect an agent/, 'Agents'],
     [/Divide the work/, 'File leases'],

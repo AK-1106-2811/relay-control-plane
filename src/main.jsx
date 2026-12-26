@@ -39,6 +39,7 @@ import {
   Download,
   Eye,
   Waypoints,
+  CirclePlay,
 } from 'lucide-react'
 import claude from '@lobehub/icons-static-svg/icons/claude-color.svg'
 import codex from '@lobehub/icons-static-svg/icons/openai.svg'
@@ -270,6 +271,15 @@ function Login({ user, error, publicFree = user?.publicFree, afterInstall = fals
   const choices = (user?.repos || []).filter((r) =>
     r.name.toLowerCase().includes(filter.trim().toLowerCase()),
   )
+  const githubSignIn = (
+    <a
+      className={user && (publicFree || user.repos.length) ? 'btn' : 'btn primary'}
+      href={publicFree && user ? '/auth/github?setup=1' : '/auth/github'}
+    >
+      {gh}
+      {user ? 'Refresh GitHub access' : 'Continue with GitHub'}
+    </a>
+  )
   const selectedRepo = choices.find((r) => r.id === selected)
   async function connect() {
     setPending(true)
@@ -319,12 +329,25 @@ function Login({ user, error, publicFree = user?.publicFree, afterInstall = fals
                       ? 'No new repositories are available. Check the app’s repository selection and your GitHub administrator access. Reviewers need a team invitation.'
                       : 'Install Relay on a personal or organization account. Choose “Only select repositories” on GitHub.'}
             </p>
+            {!pending && (
+              <a className="demo-invite" href="/demo">
+                <CirclePlay size={26} aria-hidden="true" />
+                <span>
+                  <strong>Try Relay</strong>
+                  <small>Interactive demo and benchmarks · No sign-in needed</small>
+                </span>
+                <ArrowRight size={18} aria-hidden="true" />
+              </a>
+            )}
             {!user && (
-              <ol className="free-steps">
-                <li>Sign in on GitHub.</li>
-                <li>Install the app on one repository.</li>
-                <li>Connect one project and add your first agent.</li>
-              </ol>
+              <>
+                {githubSignIn}
+                <ol className="free-steps">
+                  <li>Sign in on GitHub.</li>
+                  <li>Install the app on one repository.</li>
+                  <li>Connect one project and add your first agent.</li>
+                </ol>
+              </>
             )}
             <div className="free-explain">
               <strong>Use a private test repository only for now.</strong>
@@ -436,13 +459,7 @@ function Login({ user, error, publicFree = user?.publicFree, afterInstall = fals
             Install the GitHub App <ExternalLink />
           </a>
         )}
-        <a
-          className={user && (publicFree || user.repos.length) ? 'btn' : 'btn primary'}
-          href={publicFree && user ? '/auth/github?setup=1' : '/auth/github'}
-        >
-          {gh}
-          {user ? 'Refresh GitHub access' : 'Continue with GitHub'}
-        </a>
+        {(!publicFree || user) && githubSignIn}
         {afterInstall && user?.connected.length > 0 && (
           <a className="btn" href="/">
             Open existing workspace
@@ -797,7 +814,12 @@ function Shell() {
             <>
               {user.publicFree && (
                 <section className="panel try-actions" aria-label="Try these">
-                  <h2>Try these</h2>
+                  <div className="between">
+                    <h2>Try these</h2>
+                    <a href="/demo" className="link">
+                      <CirclePlay size={16} aria-hidden="true" /> Try Relay
+                    </a>
+                  </div>
                   <div>
                     {[
                       [Bot, 'Connect an agent', 'Give each worker its own key.', 'Agents'],
