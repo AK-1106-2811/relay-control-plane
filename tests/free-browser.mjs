@@ -1,6 +1,9 @@
 import { chromium } from 'playwright-core'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
+import { createHash, randomBytes } from 'node:crypto'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { mkdir, readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { connect, hash } from '../server/db.js'
@@ -379,6 +382,7 @@ try {
     },
   })
   const { client_id } = await registration.json()
+  const verifier = randomBytes(32).toString('base64url')
   const consent = await page.context().newPage()
   await consent.route('**/*', (route) => {
     const url = route.request().url()
@@ -393,7 +397,7 @@ try {
         client_id,
         redirect_uri: redirect,
         code_challenge_method: 'S256',
-        code_challenge: 'a'.repeat(43),
+        code_challenge: createHash('sha256').update(verifier).digest('base64url'),
         state: 'sample',
         resource: origin + '/mcp',
       }),
@@ -402,8 +406,46 @@ try {
   await consent.screenshot({ path: dir + '/mcp-approval.png' })
   await consent.getByRole('button', { name: 'Allow access' }).click()
   await consent.getByText('Returned to client').waitFor()
+  const code = new URL(consent.url()).searchParams.get('code')
   await consent.close()
   await modal.getByText(/Access approved/).waitFor()
+  const exchange = await page.request.post(origin + '/token', {
+    form: {
+      grant_type: 'authorization_code',
+      code,
+      client_id,
+      code_verifier: verifier,
+      redirect_uri: redirect,
+      resource: origin + '/mcp',
+    },
+  })
+  assert.equal(exchange.status(), 200)
+  const { access_token, refresh_token } = await exchange.json()
+  const worker = new Client({ name: 'Local test', version: '1' })
+  try {
+    await worker.connect(
+      new StreamableHTTPClientTransport(new URL(origin + '/mcp'), {
+        requestInit: { headers: { Authorization: 'Bearer ' + access_token } },
+      }),
+    )
+    await worker.listTools()
+    await modal
+      .getByRole('status')
+      .filter({ hasText: /Connected · Codex/ })
+      .waitFor()
+  } finally {
+    await worker.close()
+  }
+  // A client can sign out while the original setup window is still open.
+  const logout = await page.request.post(origin + '/revoke', {
+    form: { client_id, token: refresh_token },
+  })
+  assert.equal(logout.status(), 200)
+  await modal
+    .getByRole('status')
+    .filter({ hasText: /MCP disconnected/ })
+    .waitFor()
+  assert.doesNotMatch(await modal.innerText(), /Waiting for the first tool request|relay_status/)
   await click('Agent details')
   await modal.getByText('Reconnect', { exact: true }).waitFor()
   await modal.getByRole('button', { name: 'Close' }).click()

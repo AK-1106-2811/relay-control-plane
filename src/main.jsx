@@ -2762,9 +2762,21 @@ function McpSetup({ existing }) {
     : 'claude mcp add --transport http ' + name + ' ' + setup.url
   const login = (codex ? 'codex' : 'claude') + ' mcp login ' + name
   const current = agents.find(
-    (a) => a.id === setup.agent && (!existing || a.key_version > existing.key_version),
+    (a) => a.id === setup.agent && (!existing || a.revoked || a.key_version > existing.key_version),
   )
-  if (current?.last_contact && canWork(current))
+  if (current && !canWork(current))
+    return (
+      <>
+        <Agent name={current.name} size={25} />
+        <p role="status">{current.revoked ? 'Agent access revoked' : keyStatus(current)}</p>
+        {current.revoked ? (
+          <Button onClick={() => open(null)}>Done</Button>
+        ) : (
+          <Button onClick={() => popup('Agent details', current)}>Agent details</Button>
+        )}
+      </>
+    )
+  if (current?.last_contact)
     return (
       <>
         <h3 role="status">Connected · {current.name}</h3>
