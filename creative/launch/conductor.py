@@ -1,15 +1,19 @@
 """RELAY | In sync. 120 BPM, evaluated in seconds at every shutter sample."""
 from math import sin,cos,pi
 from pathlib import Path
+import sys
 import render as r
 from render import plane,solid,rot,glow,draw,E,O,pulse,tween,bot,cursor
 import ensemble as en
 import teaser
 from premiere import emblem
-from conductor_rails import fly
-
-work=Path('tmp/conductor')
+direct='direct' in sys.argv
+if not direct:
+    from conductor_rails import fly
+work=Path('tmp/direct' if direct else 'tmp/conductor')
+work.mkdir(parents=True,exist_ok=True)
 back=r.program((r.root/'conductor.frag').read_text())
+back[0]['clean'].value=direct
 source=(r.root/'studio.frag').read_text()
 source=source.replace('vec3 q=p;', 'vec3 q=p;\n'+(r.root/'conductor_shapes.glsl').read_text(),1)
 source=source.replace('if(kind==5)base=', 'if(kind==10)base=vec3(.10,.32,.98); if(kind==11 || kind==5)base=')
@@ -31,10 +35,12 @@ def cast(t):
     meet=E(1.84,2.62)
     swap=E(2.89,3.72)
     gone=E(5.16,5.97)
-    fly(-490+960*O(0,2)+1129*meet,-.51+.75*O(0,1.6),.87*(1-E(.03,.94)))
+    if not direct:
+        fly(-490+960*O(0,2)+1129*meet,-.51+.75*O(0,1.6),.87*(1-E(.03,.94)))
     line('four',.48,2.13,860)
-    line('one',2.09,3.35,825)
-    plane('repo',960,598+319*(1-meet),1.12,meet*(1-swap),.7*(1-meet))
+    line('one',2.09,3.08 if direct else 3.35,825)
+    leave=E(2.67,3.05) if direct else swap
+    plane('repo',960,598+319*(1-meet),1.12-.21*leave if direct else 1.12,meet*(1-leave),.7*(1-meet))
     for i,k in enumerate(kinds):
         side=i-1.5
         direction=-1 if i<2 else 1
@@ -43,19 +49,26 @@ def cast(t):
         x=960+side*(431-126*meet+770*(1-a))
         y=457+25*sin(4*t+i)-179*meet+259*(1-a)
         size=347+580*(1-a)-147*meet
-        x+=(960+direction*710-x)*swap
-        y+=(252+436*row-y)*swap
-        x+=direction*1016*gone
-        y+=48*swap*sin(t*2.7+i)
-        if 0<meet and swap<1:
+        if direct:
+            x-=side*158*leave
+            y+=179*leave
+            size*=1-.68*leave
+        else:
+            x+=(960+direction*710-x)*swap
+            y+=(252+436*row-y)*swap
+            x+=direction*1016*gone
+            y+=48*swap*sin(t*2.7+i)
+        if not direct and 0<meet and swap<1:
             if direction<0:en.wire(x+111,y+25,927,525,meet,meet*(1-swap),27)
             else:en.wire(993,525,x-111,y+25,1-meet,meet*(1-swap),27)
         bot(k,x,y,size,direction*(.38+1.16*(1-a))+.13*cos(t*3+i),
-            .12*cos(t*3+i),direction*(.14+.81*(1-a))+.09*sin(t*3+i))
+            .12*cos(t*3+i),direction*(.14+.81*(1-a))+.09*sin(t*3+i),1-leave if direct else 1)
         plane('ctname'+str(i),x,y+252-92*meet,.92-.10*meet,O(.53+.10*i,1.03+.1*i)*(1-E(1.93,2.44)))
+        if direct:continue
         v=O(3.25+.34*i,3.77+.34*i)
         plane('ctmsg'+str(i),x-direction*(134*v),y+145,.855,v*(1-gone),
               -.53*(1-v),direction*.18,direction*.037)
+    if direct:return
     v=O(3.14,3.78)
     hit=E(5.14,5.79)
     s=(376+2150*hit)*v
@@ -68,13 +81,13 @@ def cast(t):
     cursor(1150+192*(1-v),470+164*(1-v),pulse(5.05),v*(1-hit))
 
 def identity(t):
-    a=E(5.47,6.15)
+    a=E(5.72,6.20) if direct else E(5.47,6.15)
     out=E(6.96,7.82)
-    rails(t,5.35,6.37,-1)
+    if not direct:rails(t,5.35,6.37,-1)
     x=471-1508*out
     glow(x,540,1001,1022,.24*a,en.green)
     emblem(x,537,612+376*(1-a),a,1.61*(1-a)+.19*sin(t*2),.17*cos(2*t),-.1*(1-a),-1+2*E(5.95,7.11))
-    line('brand',5.82,7.68,468,1230+870*out)
+    line('brand',6.0 if direct else 5.82,7.68,468,1230+870*out)
     line('coord',6.07,7.62,635,1230+944*out,.93)
 
 def mapview(t):
@@ -93,7 +106,7 @@ def mapview(t):
     for i in range(4):
         u=O(7.67+.20*i,8.32+.2*i)
         f=E(7.46+.17*i,8.78+.17*i)
-        if 0<f<1:en.beacon(x+(-391+584*f)*s,y+(-59+i*60)*s,28,opacity)
+        if not direct and 0<f<1:en.beacon(x+(-391+584*f)*s,y+(-59+i*60)*s,28,opacity)
         plane('ctplan'+str(i),960+(i-1.5)*427,884+309*(1-u)+470*out,1.035,u*opacity,
               rx=.8*(1-u),ry=(i-1.5)*.13)
     f=E(7.51,9.08)
@@ -106,7 +119,7 @@ def conflict(t):
     warn=E(14.13,14.86)
     out=E(17.16,18.09)
     x=960-1912*out
-    if pair>0:
+    if not direct and pair>0:
         en.wire(x-484,659,x+484,659,E(12.52,14.43),pair*(1-out),44)
     line('remove',10.34,12.81,425,462-783*pair)
     line('uses',12.56,14.30,149)
@@ -172,7 +185,7 @@ def blocked(t):
 
 def passwork(t):
     a=E(23.54,24.21)
-    fly(290+614*(t-24.3),.28*(t-25),.33*pulse(25.06,.37))
+    if not direct:fly(290+614*(t-24.3),.28*(t-25),.33*pulse(25.06,.37))
     v=E(24.50,25.68)
     out=E(25.95,26.84)
     f=sin(pi*v)
@@ -182,7 +195,7 @@ def passwork(t):
     x1=406-799*(1-a)-506*f+pan-2103*out
     x2=1514+799*(1-a)+506*f+pan-2103*out
     y=520+47*sin(pi*v)
-    en.wire(x1+102,y,x2-102,y,v,a*(1-out),39)
+    if not direct:en.wire(x1+102,y,x2-102,y,v,a*(1-out),39)
     for i,x in enumerate([x1,x2]):
         side=i*2-1
         k=pulse(24.51+i*1.14,.19)
@@ -191,7 +204,7 @@ def passwork(t):
         plane('lease'+str(state),x,823+56*f,1.04+.11*k,a)
     px=x1+250+v*(x2-x1-500)
     size=167+172*f
-    glow(px,y,size*2.02,size*1.62,.52*a,en.green)
+    if not direct:glow(px,y,size*2.02,size*1.62,.52*a,en.green)
     solid(11,px,y,size,.21*f,2*pi*v+.19,-.12+.21*sin(5*v),a,.73*f)
     plane('ctfile',960-2103*out,826+32*f,1,a)
 
@@ -240,7 +253,7 @@ def inspect(t):
         cursor(xx+191,yy+312-127*E(33.99,34.83),pulse(34.88),out*(1-end))
 
 def endcard(t):
-    fly(-225+2417*E(34.88,36.27),-.71+1.68*E(34.9,36.44),.95*pulse(35.62,.32))
+    if not direct:fly(-225+2417*E(34.88,36.27),-.71+1.68*E(34.9,36.44),.95*pulse(35.62,.32))
     a=E(35.16,36.09)
     lock=E(36.18,36.86)
     x=960-525*lock
@@ -253,24 +266,33 @@ def endcard(t):
     px=x+235*h/1232
     py=540+201*h/1232
     f=E(35.22,36.67)
-    en.beacon(px+1332*(1-f),py-sin(pi*f)*422,h*(.125+.37*(1-f)),1-E(36.62,36.96))
-    for i in range(2):
+    if not direct:en.beacon(px+1332*(1-f),py-sin(pi*f)*422,h*(.125+.37*(1-f)),1-E(36.62,36.96))
+    for i in range(0 if direct else 2):
         k=E(36.54+.13*i,37.47+.13*i)
         glow(px,py,126+718*k,126+718*k,.68*(1-k)*s,en.green,.82)
     line('run',36.48,41,472,1271)
     line('stay',38.05,41,608,1271)
 
-def frame(t):
+def frame(sec):
+    # Preserve every dialogue cue after the six-beat edit.
+    t=sec+3 if direct else sec
     r.t=t
     day=tween([(0,0),(2.86,0),(3.55,1),(5.15,1),(5.72,0),(7.11,0),(7.68,1),(9.78,1),
                (10.41,0),(17.38,0),(17.99,1),(23.61,1),(24.07,0),(26.24,0),(26.77,1),(33.02,1),(33.62,0)])
     energy=sum(pulse(v,.32) for v in [.27,2.17,3.31,5.59,7.41,10.13,12.68,14.43,17.66,19.75,22.14,23.88,25.04,26.39,29.73,31.56,33.32,35.57])
     heat=E(10.42,14.59)*(1-E(17.33,18.02))
+    if direct:
+        if t<7.11:day=0
+        energy=0
     draw(back,960,540,1920,1080,tm=t,day=day,heat=heat,drive=t*.27,speed=energy,ending=E(35.72,37.51))
-    if t<5.98:cast(t)
+    if direct and sec<3.20:
+        r.t=sec
+        cast(sec)
+        r.t=t
+    elif not direct and t<5.98:cast(t)
     if 5.35<=t<7.83:identity(t)
     if 7.04<=t<10.54:mapview(t)
-    if 9.88<=t<10.79:rails(t,9.88,10.79)
+    if not direct and 9.88<=t<10.79:rails(t,9.88,10.79)
     if 9.82<=t<18.11:conflict(t)
     if 17.30<=t<22.54:functions(t)
     if 21.76<=t<24.19:blocked(t)
@@ -278,11 +300,16 @@ def frame(t):
     if 25.98<=t<30.11:issue(t)
     if 29.39<=t<35.95:inspect(t)
     if t>=34.90:endcard(t)
-    plane('tslabel',231,81,1)
+    if not direct:plane('tslabel',231,81,1)
 
 if __name__=='__main__':
     moves=[(a-.273,a+.273) for a in [.29,2.21,3.31,5.58,6.01,7.41,10.14,12.65,
                                     17.69,22.14,23.88,25.07,26.39,29.74,33.32,35.60,36.54]]
     proof=[.45,1.74,2.80,4.85,6.54,8.98,10.99,13.65,15.32,16.94,18.88,21.52,
            23.39,24.38,25.10,25.81,27.67,29.12,30.72,32.55,34.54,35.75,36.98,39.42]
-    r.main(frame,moves,work,'RELAY-In-Sync',proof,40)
+    if direct:
+        moves=moves[:2]+[(a-3,b-3) for a,b in moves[4:]]
+        proof=proof[:3]+[3.06]+[t-3 for t in proof[4:]]
+        r.main(frame,moves,work,'RELAY-In-Sync-37s',proof,37)
+    else:
+        r.main(frame,moves,work,'RELAY-In-Sync',proof,40)

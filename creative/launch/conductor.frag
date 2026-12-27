@@ -3,6 +3,7 @@
 in vec2 uv;
 out vec4 frag;
 uniform float tm,day,heat,drive,speed,ending;
+uniform bool clean;
 float ga(float a){return exp(-a*a);}
 void main(){
  vec2 p=(uv-.5)*vec2(1.77778,1.);
@@ -15,7 +16,7 @@ void main(){
  col+=zone*(.16*ga((q.y+.33)*4.)+.17*ga(length(q+vec2(.42,-.13))*2.5));
  col=mix(col,vec3(.78,.856,1.)+vec3(.22,.13,.006)*ga(length(q)*1.62)
       +vec3(.02,.115,.012)*u-.16*vec3(.3,.5,0.)*length(p),day);
- for(int j=0;j<3;j++){
+ if(!clean) for(int j=0;j<3;j++){
   float i=float(j),x=p.x*(j==1?-1.:1.);
   float h=p.y-.47-.106*i+.24*cos(x*2.8+t*.82+i*1.63);
   vec3 tint=mix(zone,vec3(.31,.63,1.),day);

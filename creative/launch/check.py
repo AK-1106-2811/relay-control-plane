@@ -8,8 +8,9 @@ import zxingcpp
 import numpy as np
 
 video=Path(sys.argv[1]) if len(sys.argv)>1 else Path('output/launch/Relay-Once.mp4')
-teaser=video.stem in ('RELAY-Teaser','RELAY-Teaser-45s','RELAY-Premiere','RELAY-In-Sync')
-duration={'RELAY-In-Sync':40,'RELAY-Premiere':40,'RELAY-Teaser-45s':45,'RELAY-Teaser':30,'Relay-In-Control-29s':29}.get(video.stem,25)
+direct=video.stem=='RELAY-In-Sync-37s'
+teaser=direct or video.stem in ('RELAY-Teaser','RELAY-Teaser-45s','RELAY-Premiere','RELAY-In-Sync')
+duration={'RELAY-In-Sync-37s':37,'RELAY-In-Sync':40,'RELAY-Premiere':40,'RELAY-Teaser-45s':45,'RELAY-Teaser':30,'Relay-In-Control-29s':29}.get(video.stem,25)
 assert video.stat().st_size>10000
 ff=imageio_ffmpeg.get_ffmpeg_exe()
 def run(*args,seek=None):
@@ -33,9 +34,17 @@ assert np.all(delta>0)
 if teaser:
     labels=run('-an','-vf','crop=282:40:90:60,scale=141:20','-pix_fmt','gray','-f','rawvideo','-').stdout
     marks=np.frombuffer(labels,np.uint8).reshape(-1,20,141).astype(np.int16)
-    assert len(marks)==duration*60 and marks[0].std()>25
-    assert np.abs(marks-marks[0]).mean(axis=(1,2)).max()<8
-    print('Simulation label consistent on every frame')
+    assert len(marks)==duration*60
+    if direct:
+        # Compare with the exact inside of the badge, independent of the scene behind it.
+        ref=Image.open('tmp/film/art/tslabel.png').convert('L').crop((46,19,610,99)).resize((141,20))
+        distance=np.abs(marks-np.asarray(ref,dtype=np.int16)).mean(axis=(1,2))
+        assert distance.min()>12, distance.argmin()
+        print('No simulation badge in any frame. Minimum difference',distance.min())
+    else:
+        assert marks[0].std()>25
+        assert np.abs(marks-marks[0]).mean(axis=(1,2)).max()<8
+        print('Simulation label consistent on every frame')
     samples=run('-an','-vf','fps=2,scale=960:540','-pix_fmt','gray','-f','rawvideo','-').stdout
     frames=np.frombuffer(samples,np.uint8).reshape(-1,540,960)
     assert len(frames)==duration*2 and not any(zxingcpp.read_barcode(im) for im in frames)

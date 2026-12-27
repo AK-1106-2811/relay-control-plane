@@ -30,3 +30,18 @@ const plain = subtitles.replace(/^\d+.*$/gm, '').replace(/\s+/g, ' ').trim()
 assert.ok(plain.endsWith('RELAY. Run more agents. Stay in control.'))
 assert.doesNotMatch(plain, /discount|https?:/i)
 console.log('19 caption cues checked. Original tagline confirmed.')
+
+const direct = await readFile(new URL('RELAY-In-Sync-37s.en.srt', import.meta.url), 'utf8')
+const cues = text => text.trim().split(/\r?\n\r?\n/).map(block => block.split(/\r?\n/))
+const kept = cues(subtitles).filter((_, i) => i !== 1)
+const revised = cues(direct)
+assert.equal(revised.length, 18)
+for (const [index, [number, timing, ...lines]] of revised.entries()) {
+  assert.equal(Number(number), index + 1)
+  assert.deepEqual(lines, kept[index].slice(2))
+  const expected = index === 0 ? '00:00:00,050 --> 00:00:03,040' :
+    kept[index][1].replace(/00:00:(\d\d),/g, (_, s) => '00:00:' + String(Number(s) - 3).padStart(2, '0') + ',')
+  assert.equal(timing, expected)
+}
+assert.doesNotMatch(direct, /group chat|simulated demo|discount|https?:/i)
+console.log('37-second edit checked. All 18 cues match the revised narration and timing.')
