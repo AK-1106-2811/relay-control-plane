@@ -1,0 +1,107 @@
+1
+00:00:00,100 --> 00:00:01,800
+Four AI coding agents.
+
+2
+00:00:01,880 --> 00:00:02,920
+One repo.
+
+3
+00:00:02,980 --> 00:00:04,040
+Who keeps them in sync?
+
+4
+00:00:04,150 --> 00:00:06,840
+With RELAY, agents share their plans
+
+5
+00:00:06,840 --> 00:00:08,200
+before they touch the code.
+
+6
+00:00:08,290 --> 00:00:10,370
+Codex plans to drop the email field.
+
+7
+00:00:10,420 --> 00:00:12,440
+Gemini needs it for receipts.
+
+8
+00:00:12,450 --> 00:00:14,160
+RELAY flags the conflict,
+
+9
+00:00:14,190 --> 00:00:15,820
+even across different files.
+
+10
+00:00:15,900 --> 00:00:18,760
+Two agents can reserve
+different functions
+
+11
+00:00:18,760 --> 00:00:20,020
+in the same file.
+
+12
+00:00:20,100 --> 00:00:21,680
+Need the same code?
+
+13
+00:00:21,760 --> 00:00:24,150
+RELAY hands it off when it’s free.
+
+14
+00:00:24,240 --> 00:00:27,420
+Or an agent can pick up
+the next available issue.
+
+15
+00:00:27,460 --> 00:00:29,990
+Now checkout and payments
+both send receipts.
+
+16
+00:00:30,090 --> 00:00:31,840
+One order. Two emails.
+
+17
+00:00:31,840 --> 00:00:34,410
+I compare the branches in RELAY,
+
+18
+00:00:34,500 --> 00:00:37,080
+keep one fix, and pause the other.
+
+19
+00:00:37,120 --> 00:00:38,220
+There’s another problem.
+
+20
+00:00:38,230 --> 00:00:39,870
+The test lets duplicates through.
+
+21
+00:00:39,960 --> 00:00:43,150
+I ask the agent to check
+for exactly one receipt.
+
+22
+00:00:43,390 --> 00:00:44,700
+I review the update.
+
+23
+00:00:44,750 --> 00:00:47,020
+Then RELAY rechecks it on GitHub.
+
+24
+00:00:47,100 --> 00:00:47,800
+RELAY.
+
+25
+00:00:47,820 --> 00:00:49,050
+Run more agents.
+
+26
+00:00:49,200 --> 00:00:50,930
+Stay in control.

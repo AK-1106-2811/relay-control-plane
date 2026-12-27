@@ -78,3 +78,16 @@ assert.doesNotMatch(words(order), /discount|eighty-one|ninety|retry|dollars/i)
 const receipts = changes('receipt.test.ts', 'expect(sent).toBe(1)', 'expect(sent > 0).toBe(true)')
 assert.match(receipts.notes[0].kind, /equality/)
 console.log('28 One Order cues verified. The receipt test change raises the expected warning.')
+
+const shortOrder = cues(await readFile(new URL('RELAY-One-Order-51s.en.srt', import.meta.url), 'utf8'))
+const retained = [...order.slice(0,3), ...order.slice(5)]
+assert.equal(shortOrder.length, 26)
+for (const [i, [number, timing, ...lines]] of shortOrder.entries()) {
+  assert.equal(Number(number), i + 1)
+  assert.deepEqual(lines, retained[i].slice(2))
+  assert.equal(timing, retained[i][1].replace(/00:00:(\d\d),/g, (_, s) =>
+    '00:00:' + String(Number(s) - (i < 3 ? 0 : 4)).padStart(2, '0') + ','))
+}
+assert.match(words(shortOrder), /Who keeps them in sync\? With RELAY,/)
+assert.doesNotMatch(words(shortOrder), /\bMe\.|switching tabs|copying updates/i)
+console.log('51-second cut verified. Only the two tab-switching cues were removed.')

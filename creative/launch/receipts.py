@@ -10,6 +10,11 @@ from render import bot,cursor,draw,glow,plane,solid,title,E,O
 work=Path('tmp/receipts')
 work.mkdir(exist_ok=True,parents=True)
 name='RELAY-One-Order-55s'
+short='short' in sys.argv
+if short:
+    work=Path('tmp/order51')
+    work.mkdir(exist_ok=True,parents=True)
+    name='RELAY-One-Order-51s'
 
 def messenger(t):
     # The person has to carry the same message between two isolated sessions.
@@ -58,6 +63,12 @@ def inbox(t):
     solid(12,x+806,583,153*second,.12,pi*(1-second)+.26*sin(t*4),-.08,second)
 
 def frame(t):
+    if short:
+        # The original four-agent turn leads directly into the logo.
+        if t<5.91:
+            f.frame(t)
+            return
+        t+=4
     if 9.91<=t<30.9:
         f.frame(t-4)
         return
@@ -106,10 +117,14 @@ def poster(t):
         bot(k,1136+338*i,324+38*i,282,(2*i-1)*.31,.07,(2*i-1)*.13)
         plane('rcMail'+str(i),1356+53*i,606+182*i,.718,1,-.1,-.15,.018*(2*i-1))
 
+if short:
+    moves=f.moves[:4]+[(a-4,b-4) for a,b in moves if a>=10]
+    proof=proof[:2]+[3.8,3.94,4.12,4.36,4.7]+[t-4 for t in proof[7:]]
+
 if __name__=='__main__':
     if 'cover' in sys.argv:
         pixels=r.photograph(.73,poster,[(3,4)])
         Image.frombytes('RGBA',r.final.size,pixels).convert('RGB').save(
             r.delivery/(name+'-Cover.jpg'),quality=96,subsampling=0)
     else:
-        r.main(frame,moves,work,name,proof,55)
+        r.main(frame,moves,work,name,proof,51 if short else 55)

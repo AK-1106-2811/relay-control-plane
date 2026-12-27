@@ -1,5 +1,21 @@
 # RELAY · One order, two emails
 
+## Direct opening · 51 seconds
+
+The shorter cut goes straight from “Who keeps them in sync?” to “With RELAY, agents share their plans before they touch the code.” It removes four seconds of narration, tab switching and clicks. All later scenes and [captions](RELAY-One-Order-51s.en.srt) move four seconds earlier. The 55-second master and its cover remain available.
+
+After preparing the artwork as described below, run these commands for the shorter edit.
+
+```sh
+python creative/launch/flagship_mix.py receipts short
+python creative/launch/receipts.py short draft stills
+python creative/launch/receipts.py short
+node creative/launch/verify-sync.mjs
+python creative/launch/check.py output/launch/RELAY-One-Order-51s.mp4
+```
+
+## Original opening · 55 seconds
+
 This 55-second film follows a developer who has to keep four coding sessions in sync. The [first flagship](In-Sync-55s.md) and [37-second cut](In-Sync-37s.md) remain available separately.
 
 ## Suggested post

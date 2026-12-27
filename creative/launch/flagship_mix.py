@@ -7,7 +7,11 @@ from scipy.signal import butter, sosfilt
 from scipy.ndimage import maximum_filter1d, uniform_filter1d
 
 receipts = 'receipts' in sys.argv
+short = receipts and 'short' in sys.argv
 dest = Path('tmp/receipts' if receipts else 'tmp/flagship')
+if short:
+    dest = Path('tmp/order51')
+    dest.mkdir(parents=True,exist_ok=True)
 hz = 48000
 def at(t):
     return round(t*hz)
@@ -24,7 +28,7 @@ def fade(samples, left=.015, right=.04):
     return a
 
 def write(name, a):
-    assert len(a) == at(55)
+    assert len(a) == at(51 if short else 55)
     wavfile.write(dest/(name+'.wav'), hz, np.int16(np.clip(a,-.97,.97)*32767))
 
 speech = np.zeros((at(55),2))
@@ -34,7 +38,8 @@ def phrase(src, start, end, position, gain=1, tail=.045):
 
 phrase('flagship/voice',0,4.09,0,1.08)
 if receipts:
-    phrase('receipts/voice',.055,4.21,4.05,1.09)
+    if not short:
+        phrase('receipts/voice',.055,4.21,4.05,1.09)
     phrase('teaser/orch1',6.08,10.29,8.04,.93)
     phrase('receipts/voice',4.34,8.65,12.17,1.09)
     phrase('teaser/orch1',14.39,17.89,16.36,.93)
@@ -54,6 +59,8 @@ else:
     phrase('flagship/voice',18.09,28.2,41.05,1.08)
 phrase('film/ensemble',21.60,22.46,51.01)
 phrase('film/ensemble',22.63,26.02,51.61)
+if short:
+    speech = np.concatenate([speech[:at(4.04)], speech[at(8.04):]])
 speech = sosfilt(butter(2,75,fs=hz,btype='highpass',output='sos'),speech,axis=0)
 power = np.sqrt(np.maximum(0,uniform_filter1d(speech[:,0]**2,at(.115))))[:,None]
 speech *= 4.75/np.maximum(1,power/.032)**.64
@@ -72,15 +79,20 @@ score = splice(splice(score,3.63,1),29.70,-16)
 # Leave space for the consequence before the comparison returns to tempo.
 score *= np.interp(np.arange(len(score))/hz,[0,29.65,30.1,33,33.25,35.36,35.84,55],
                    [1,1,.67,.67,.31,.31,1,1])[:,None]
+if short:
+    score = splice(score,3.68,4,.30)
 fx = np.zeros_like(score)
 foley = read('film/fx')
 def cues(times, start, end, gain, pan, lead, *, absolute=False):
     for i,t in enumerate(times):
         if receipts and not absolute:
             if 4.05 <= t < 27.5:
-                t += 4
+                if not short:
+                    t += 4
             elif 27.5 <= t < 35:
                 continue
+        if short and t >= 31:
+            t -= 4
         a = fade(foley[at(start):at(end)],.006,.045)*gain
         p = (-1)**i*pan
         x = at(max(0,t-lead))
@@ -88,7 +100,8 @@ def cues(times, start, end, gain, pan, lead, *, absolute=False):
 
 if receipts:
     # The copy, paste and inbox clicks use absolute times.
-    cues([5.17,6.15,7.18],3.90,4.29,.87,.21,.11,absolute=True)
+    if not short:
+        cues([5.17,6.15,7.18],3.90,4.29,.87,.21,.11,absolute=True)
     cues([31.84,32.44,33.86,34.91],6.04,6.77,.60,.26,.16,absolute=True)
 cues([.18,1.94,3.99,5.08,8.07,10.62,12.5,15.62,19.9,21.67,22.93,24.2,27.41,
       29.96,31.66,33.15,35.61,38.33,41.14,44.12,47.29,50.86],0,1.29,.18,.33,.37)
