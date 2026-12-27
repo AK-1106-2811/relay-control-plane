@@ -8,8 +8,8 @@ import zxingcpp
 import numpy as np
 
 video=Path(sys.argv[1]) if len(sys.argv)>1 else Path('output/launch/Relay-Once.mp4')
-teaser=video.stem in ('RELAY-Teaser','RELAY-Teaser-45s')
-duration={'RELAY-Teaser-45s':45,'RELAY-Teaser':30,'Relay-In-Control-29s':29}.get(video.stem,25)
+teaser=video.stem in ('RELAY-Teaser','RELAY-Teaser-45s','RELAY-Premiere')
+duration={'RELAY-Premiere':40,'RELAY-Teaser-45s':45,'RELAY-Teaser':30,'Relay-In-Control-29s':29}.get(video.stem,25)
 assert video.stat().st_size>10000
 ff=imageio_ffmpeg.get_ffmpeg_exe()
 def run(*args,seek=None):
