@@ -122,14 +122,19 @@ const remaining = (t) => {
   return m > 60 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : m + 'm'
 }
 const owner = (r) => r.name.split('/').map((x) => x.trim())
-async function api(url, data) {
+async function api(url, data, signal) {
   const response = await fetch(
     url,
     data === undefined
-      ? {}
+      ? { signal }
       : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) },
   )
-  const json = await response.json()
+  const json = await response.json().catch(() => {
+    throw Object.assign(
+      new Error('RELAY did not return a valid reply. Check the connection and retry.'),
+      { status: response.status },
+    )
+  })
   if (!response.ok)
     throw Object.assign(new Error(json.error || 'Request failed'), {
       status: response.status,
@@ -137,6 +142,20 @@ async function api(url, data) {
       conflict: json.conflict,
     })
   return json
+}
+// A sleeping host may return an HTML loading page or a gateway error.
+// Retry only the initial read. Never replay a user's approval or other writes.
+async function loadSession(report) {
+  for (const delay of [1000, 2000, 4000, 8000, 16000, 0]) {
+    try {
+      return await api('/api/me', undefined, AbortSignal.timeout(12000))
+    } catch (e) {
+      if (e.status >= 400 && e.status < 500) throw e
+      if (!delay) throw Error('RELAY is still unavailable. Reload this page to try again.')
+      report('Waiting for RELAY to respond. Retrying…')
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
+  }
 }
 function Logo() {
   return (
@@ -533,8 +552,9 @@ function Shell() {
   useEffect(() => {
     const result = signInMessages.get(new URLSearchParams(location.search).get('signin'))
     if (result) history.replaceState(null, '', '/')
-    api('/api/me')
+    loadSession(setErr)
       .then((u) => {
+        setErr('')
         setUser(u)
         setFree(u.publicFree)
         if (u.publicFree && new URLSearchParams(location.search).get('setup') === 'github') {
@@ -556,7 +576,7 @@ function Shell() {
         setUser(null)
         setFree(e.publicFree)
         if (result) setErr(result)
-        else if (e.status !== 401) setErr(e.message)
+        else setErr(e.status === 401 ? '' : e.message)
       })
   }, [])
   useEffect(() => {
@@ -626,7 +646,7 @@ function Shell() {
     return (
       <div className="entry">
         <Logo />
-        {err || <LoaderCircle className="spin" />}
+          {err ? <p role="status">{err}</p> : <LoaderCircle className="spin" />}
       </div>
     )
   if (data.reviewOnly)
@@ -828,7 +848,7 @@ function Shell() {
                   </div>
                   <div>
                     {[
-                      [Bot, 'Connect an agent', 'Give each worker its own key.', 'Agents'],
+                      [Bot, 'Connect an agent', 'Set up each worker separately.', 'Agents'],
                       [
                         LockKeyhole,
                         'Divide the work',
@@ -1247,8 +1267,8 @@ function SetupProgress() {
       <p>
         {checked.length} of 2 agents have contacted Relay.{' '}
         {missing
-          ? 'Open the setup instructions and test the key from the agent’s computer.'
-          : 'Give each worker its own key so Relay can tell them apart.'}
+          ? 'Open the agent details and test the connection from its computer.'
+          : 'Connect each worker separately so Relay can tell them apart.'}
       </p>
       <div className="between">
         <Button primary onClick={() => (missing ? popup('Agent details', missing) : popup('Add agent'))}>
@@ -1259,8 +1279,13 @@ function SetupProgress() {
     </section>
   )
 }
-const canWork = (a) => !a.revoked && !a.expired
+const canWork = (a) => !a.revoked && !a.expired && !a.disconnected
 function keyStatus(agent) {
+  if (agent.disconnected) return 'MCP disconnected · Reconnect to continue'
+  if (agent.mcp_client)
+    return agent.expired
+      ? 'MCP access expired'
+      : 'MCP access until ' + new Date(agent.key_expires).toLocaleString()
   if (!agent.key_expires) return 'No automatic expiry'
   return (agent.expired ? 'Key expired ' : 'Key expires ') + new Date(agent.key_expires).toLocaleString()
 }
@@ -1336,7 +1361,7 @@ function Agents() {
               <ChevronRight />
             </div>
             <p>
-              {a.expired
+              {a.expired || a.disconnected
                 ? 'Disconnected'
                 : user.demo
                   ? count
@@ -1351,7 +1376,7 @@ function Agents() {
           </button>
         )
       })}
-      {!list.length && <Empty>Add an agent to issue its first key.</Empty>}
+      {!list.length && <Empty>Add an agent to start coordinating work.</Empty>}
     </div>
   )
 }
@@ -1432,11 +1457,19 @@ function Guide() {
       <Button onClick={() => popup(user.demo ? 'Connect GitHub' : 'Repositories')}>
         {gh}Connect GitHub
       </Button>
-      <h2>2. Give each agent a key</h2>
-      <p>
-        Add one agent for each independent worker. Store its key as RELAY_TOKEN in your agent’s secret
-        settings. Keep keys out of prompts and commits.
-      </p>
+      <h2>2. {user.hostedMcp ? 'Connect an agent' : 'Give each agent a key'}</h2>
+      {user.hostedMcp ? (
+        <p>
+          Choose Add agent, select Codex or Claude Code, run the setup command in your project and
+          approve access in this browser. Use one connection per worker. Your client needs its own GitHub
+          access.
+        </p>
+      ) : (
+        <p>
+          Add one agent for each independent worker. Store its key as RELAY_TOKEN in your agent’s secret
+          settings. Keep keys out of prompts and commits.
+        </p>
+      )}
       <Button onClick={() => go('Agents')}>
         Manage agents <ArrowRight />
       </Button>
@@ -1446,7 +1479,13 @@ function Guide() {
         someone else holds the issue or a path, select “Wait in line” or choose another task. Wait for a
         branch and WORK status before editing.
       </p>
-      <CopyBox value={'node bin/relay.js reserve 42 src/cart/ tests/cart.test.ts'} />
+      <CopyBox
+        value={
+          user.hostedMcp
+            ? 'Use relay_reserve for issue 42 and paths src/cart/ and tests/cart.test.ts. Read relay_status and require a successful relay_check before every edit or push.'
+            : 'node bin/relay.js reserve 42 src/cart/ tests/cart.test.ts'
+        }
+      />
       <p>
         For two separate tasks in one file, use a different checkout and issue for each agent. In New
         lease, enter one file and a distinct function name under Shared file section for each task. Leave
@@ -1933,8 +1972,28 @@ function Content({ type, item }) {
         <>
           <Agent name={item.name} size={26} />
           <p>{keyStatus(current)}</p>
-          {!ask && <Button onClick={() => popup('Replace key', current)}>Replace key</Button>}
-          {current.expired ? (
+          {!ask && !current.mcp_client && (
+            <Button onClick={() => popup('Replace key', current)}>Replace key</Button>
+          )}
+          {current.mcp_client ? (
+            <>
+              <p>
+                {current.last_contact
+                  ? 'Last contact ' + ago(current.last_contact)
+                  : 'Waiting for first contact'}
+              </p>
+              {user.hostedMcp ? (
+                !ask && (
+                  <>
+                    <Button onClick={() => popup('Reconnect agent', current)}>Reconnect</Button>
+                    {!current.expired && <McpTasks agent={current} />}
+                  </>
+                )
+              ) : (
+                <p>Hosted MCP is disabled on this service.</p>
+              )}
+            </>
+          ) : current.expired ? (
             <p>Replace the key to reconnect this agent.</p>
           ) : user.demo ? (
             <p>Last lease activity {ago(current.seen)}</p>
@@ -1945,7 +2004,7 @@ function Content({ type, item }) {
           {warning}
           {ask ? (
             <>
-              <p>This disables the key and releases all of this agent’s leases immediately.</p>
+              <p>This disables access and releases all of this agent’s leases immediately.</p>
               <Button
                 disabled={busy}
                 onClick={() => change('/agents/' + item.id + '/revoke', {}, 'Agent revoked')}
@@ -1997,7 +2056,13 @@ function Content({ type, item }) {
     case 'Compare fixes':
       return <Comparison pair={item} />
     case 'New lease':
+      return <Create agentMode={false} />
+    case 'Manual setup':
+      return <Create agentMode />
+    case 'Reconnect agent':
+      return <McpSetup existing={item} />
     case 'Add agent':
+      if (user.hostedMcp) return <McpSetup />
       return <Create agentMode={type === 'Add agent'} />
     case 'Agent key':
       if (
@@ -2138,7 +2203,10 @@ function Create({ agentMode }) {
     </form>
   )
 }
-createRoot(document.getElementById('root')).render(<Shell />)
+const consent = /^#mcp\/(\d+)\/([A-Za-z0-9_-]{43})$/.exec(location.hash)
+createRoot(document.getElementById('root')).render(
+  consent ? <McpConsent repo={consent[1]} ticket={consent[2]} /> : <Shell />,
+)
 
 function Conflicts() {
   const { pulls, popup, holds, rules, busy, mutate, setToast, pr, user, repo } = useApp()
@@ -2501,5 +2569,260 @@ function Protection() {
         </>
       )}
     </section>
+  )
+}
+function McpConsent({ repo, ticket }) {
+  const [info, setInfo] = useState()
+  const [error, setError] = useState('')
+  const [pending, setPending] = useState(false)
+  const decide = (decision) => api('/api/repos/' + repo + '/mcp/decision', { ticket, decision })
+  useEffect(() => {
+    decide('preview')
+      .then(setInfo)
+      .catch((e) => setError(e.message))
+  }, [])
+  async function submit(decision) {
+    setPending(true)
+    try {
+      const { redirect } = await decide(decision)
+      location.replace(redirect)
+    } catch (e) {
+      setError(e.message)
+      setPending(false)
+    }
+  }
+  return (
+    <div className="entry">
+      <section className="panel stack mcp-consent">
+        <Logo />
+        <h1>Allow agent access?</h1>
+        {error ? (
+          <>
+            <p role="alert" className="warn">
+              {error}
+            </p>
+            <a href="/#Agents">Back to Agents</a>
+          </>
+        ) : info ? (
+          <>
+            <p>
+              Connect <strong>{info.name}</strong> to <strong>{info.repo}</strong> for 30 days.
+            </p>
+            <p>
+              The agent can reserve files, share plans and read its assignments and review feedback.
+              GitHub access stays separate.
+            </p>
+            <p>
+              Only approve a command you just ran on this computer. The agent label comes from your
+              selection. RELAY cannot verify the app’s identity.
+            </p>
+            <small>Return to the local client at {info.callback}</small>
+            {info.reconnect && (
+              <p className="warn">
+                This replaces the previous connection and clears its approved task list. Existing
+                reservations keep their deadlines.
+              </p>
+            )}
+            <Button primary disabled={pending} onClick={() => submit('allow')}>
+              Allow access
+            </Button>
+            <Button disabled={pending} onClick={() => submit('deny')}>
+              Deny
+            </Button>
+          </>
+        ) : (
+          <p>Checking your access…</p>
+        )}
+      </section>
+    </div>
+  )
+}
+
+function McpSetup({ existing }) {
+  const { mutate, agents, repo, busy, open, popup } = useApp()
+  const [setup, setSetup] = useState()
+  const [error, setError] = useState('')
+  const [expired, setExpired] = useState(false)
+  const start = async (label) => {
+    setError('')
+    try {
+      const result = await mutate('/mcp/start', { label, agent: existing?.id })
+      if (result) {
+        setSetup(result)
+        setExpired(false)
+      }
+    } catch (e) {
+      setError(e.message)
+    }
+  }
+  useEffect(() => {
+    if (!setup) return
+    const timer = setTimeout(() => setExpired(true), Math.max(0, Date.parse(setup.expires) - Date.now()))
+    return () => clearTimeout(timer)
+  }, [setup])
+  if (!setup)
+    return (
+      <>
+        <p>
+          Connect a local coding client to <strong>{repo.name}</strong>. Run the command in your project
+          folder and approve access in this browser. No key to copy.
+        </p>
+        {(existing ? [existing.mcp_client] : ['Codex', 'Claude Code']).map((label) => (
+          <button key={label} className="btn mcp-client" disabled={busy} onClick={() => start(label)}>
+            <Agent name={label} size={24} />
+            <ArrowRight size={16} />
+          </button>
+        ))}
+        {error && (
+          <p className="warn" role="alert">
+            {error}
+          </p>
+        )}
+        {!existing && <Button onClick={() => popup('Manual setup')}>Advanced · Use an agent key</Button>}
+      </>
+    )
+  const name = 'relay-' + setup.agent.slice(0, 8)
+  const codex = setup.label === 'Codex'
+  const command = codex
+    ? 'codex mcp add ' + name + ' --url ' + setup.url
+    : 'claude mcp add --transport http ' + name + ' ' + setup.url
+  const login = (codex ? 'codex' : 'claude') + ' mcp login ' + name
+  const current = agents.find(
+    (a) => a.id === setup.agent && (!existing || a.key_version > existing.key_version),
+  )
+  if (current?.last_contact && canWork(current))
+    return (
+      <>
+        <h3 role="status">Connected · {current.name}</h3>
+        <p>
+          Ask the agent to call relay_status, reserve its issue, and check the assigned branch and files
+          before each edit or push. GitHub access is separate.
+        </p>
+        <Button primary onClick={() => open(null)}>
+          Done
+        </Button>
+      </>
+    )
+  return (
+    <>
+      <Agent name={setup.label} size={25} />
+      <p role="status">
+        {current
+          ? 'Access approved. Waiting for the first tool request.'
+          : expired
+            ? 'Setup expired. Start again to continue.'
+            : 'Waiting for approval · until ' + new Date(setup.expires).toLocaleTimeString()}
+      </p>
+      {!current && expired ? (
+        <Button primary disabled={busy} onClick={() => start(setup.label)}>
+          Restart setup
+        </Button>
+      ) : (
+        <>
+          {!current && !existing && (
+            <>
+              <p>Run this in the project terminal on this computer.</p>
+              <CopyBox value={command} />
+            </>
+          )}
+          {!current && (
+            <>
+              <p>
+                {existing
+                  ? 'Run this to reconnect the existing client.'
+                  : codex
+                    ? 'If the browser doesn’t open, run this login command.'
+                    : 'Then sign in with this command.'}{' '}
+                Approve only in the browser where you started setup.
+              </p>
+              <CopyBox value={login} />
+              {existing && (
+                <details>
+                  <summary>Client configuration missing?</summary>
+                  <CopyBox value={command} />
+                </details>
+              )}
+            </>
+          )}
+          <p>
+            Open a new client session and ask it to call <code>relay_status</code>. This window updates
+            automatically.
+          </p>
+          <small>
+            If the service is waking up, wait a minute and retry sign-in. Keep work paused until the
+            agent confirms access.
+          </small>
+        </>
+      )}
+      {error && (
+        <p className="warn" role="alert">
+          {error}
+        </p>
+      )}
+      {current ? (
+        <Button onClick={() => popup('Agent details', current)}>Agent details</Button>
+      ) : (
+        <Button
+          disabled={busy}
+          onClick={async () => {
+            try {
+              await mutate('/mcp/cancel', { agent: setup.agent })
+              open(null)
+            } catch (e) {
+              setError(e.message)
+            }
+          }}
+        >
+          Cancel setup
+        </Button>
+      )}
+    </>
+  )
+}
+
+function McpTasks({ agent }) {
+  const { mutate, busy } = useApp()
+  const [message, setMessage] = useState('')
+  const save = async (file) => {
+    try {
+      if (file?.size > 60000) throw Error('Use a JSON file smaller than 60 KB.')
+      const tasks = file ? JSON.parse(await file.text()) : null
+      if (file && (!tasks || typeof tasks !== 'object')) throw Error('Select an approved task list.')
+      await mutate('/mcp/tasks', { agent: agent.id, tasks }, file ? 'Tasks saved' : 'Tasks cleared')
+      setMessage(file ? 'Approved list saved. Ask the agent to call relay_next.' : 'List cleared.')
+    } catch (e) {
+      setMessage(e instanceof SyntaxError ? 'Choose a valid JSON file.' : e.message)
+    }
+  }
+  return (
+    <details>
+      <summary>Approved tasks for relay_next</summary>
+      <p>
+        Optional. Replace the list with up to eight independent issues. Use a fresh requestKey for each
+        round. Include only paths, issues and shared identifiers. Ordinary reservations remain available.
+      </p>
+      <CopyBox
+        value={
+          '{"requestKey":"round1","tasks":[{"issue":42,"paths":["cart.js"],"claims":[{"kind":"symbol","key":"total","op":"change"}]}]}'
+        }
+      />
+      <label>
+        Replace approved tasks
+        <input
+          type="file"
+          accept=".json"
+          disabled={busy}
+          onChange={(e) => {
+            const file = e.target.files[0]
+            if (file) save(file)
+            e.target.value = ''
+          }}
+        />
+      </label>
+      <Button disabled={busy} onClick={() => save(null)}>
+        Clear list
+      </Button>
+      <p role="status">{message}</p>
+    </details>
   )
 }

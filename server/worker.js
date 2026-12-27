@@ -567,6 +567,10 @@ export async function maintain(db) {
       await t.all(`delete from ${table} where at<now()-interval '30 days'`)
     await t.all('delete from usage_daily where day<current_date-30')
     await t.all('delete from sessions where expires<now()')
+    await t.all('delete from mcp_setups where expires<now()')
+    await t.all('delete from mcp_clients where expires<now()')
+    await t.all(`delete from mcp_grants g using agents a where g.agent=a.id
+      and (a.revoked or a.key_expires<=now() or a.key_version<>g.version or g.code_until<=now())`)
     await t.all("delete from login_attempts where started < now()-interval '10 minutes'")
     await t.all("delete from session_revocations where revoked_at < now()-interval '1 day'")
     await t.all("delete from installation_revocations where revoked_at < now()-interval '1 day'")

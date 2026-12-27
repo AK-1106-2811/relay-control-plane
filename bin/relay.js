@@ -3,6 +3,25 @@ import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 const { RELAY_TOKEN, RELAY_URL = 'http://127.0.0.1:4310' } = process.env
 const [action, ...args] = process.argv.slice(2)
+// Some hosts return a temporary loading page after an idle period. Only
+// repeat safe reads. Replaying a mutation could start or renew work twice.
+async function request(url, options) {
+  const read = options.method === 'GET'
+  for (const delay of read ? [1000, 2000, 4000, 8000, 16000, 0] : [0]) {
+    let res
+    try {
+      res = await fetch(url, { ...options, signal: AbortSignal.timeout(read ? 10000 : 15000) })
+      if (![502, 503, 504].includes(res.status) || !delay) {
+        const data = await res.json()
+        return [res, data]
+      }
+      await res.body?.cancel()
+    } catch (e) {
+      if (!read || !delay || (res && !res.ok)) throw e
+    }
+    await new Promise((resolve) => setTimeout(resolve, delay))
+  }
+}
 async function call(op, input = {}) {
   const url = new URL(RELAY_URL)
   if (url.protocol !== 'https:' && !['127.0.0.1', 'localhost'].includes(url.hostname))
@@ -33,14 +52,12 @@ async function call(op, input = {}) {
           : op === 'status'
             ? '/v1/status' + (id ? '/' + id : '')
             : '/v1/leases' + path
-  const res = await fetch(url.origin + route, {
+  const [res, result] = await request(url.origin + route, {
     method: list ? 'GET' : 'POST',
     redirect: 'error',
     headers: { authorization: 'Bearer ' + RELAY_TOKEN, 'content-type': 'application/json' },
     body: list ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(15000),
   })
-  const result = await res.json()
   if (result.waiting)
     result.instructions =
       'Wait for relay_status to return WORK and a branch for this request ID. Do not edit while waiting.'

@@ -1,5 +1,23 @@
 # Connecting agents
 
+## Guided connection for Codex and Claude Code
+
+On a host with [hosted MCP enabled](OPERATIONS.md#hosted-mcp-pilot), use a private test repository and a local CLI. MCP is the protocol the coding client uses to call RELAY tools. The client still needs its own GitHub access and a separate checkout.
+
+1. Sign in to RELAY in your default browser. Select the correct repository, open **Agents → Add agent**, then choose **Codex** or **Claude Code**. Start just one setup at a time. A new setup replaces the previous pending request in this browser session.
+2. In the project terminal, run the displayed command. Codex can start sign-in immediately. If needed, run the displayed login command. For Claude Code, run both commands in order. The generated connection name distinguishes workers. No adapter download or copied secret is needed.
+3. Check the repository and agent on the approval screen in the same browser. Only approve the request you just started on this computer. The name is your label and does not prove which program is asking. Approval returns to a local port opened by the CLI. Never share the return URL.
+4. Open a new client session. Ask it to call `relay_status`. An empty result means it has no assignments. Check **Last contact** in RELAY. The timestamp records a recent tool request, not a continuous connection. If sign-in expires, sign back in to RELAY and restart setup. For an existing worker choose **Reconnect**. This replaces its prior authorization and clears the optional task list. If the client already has the connection, use the login command again.
+5. Try a small issue. Ask the client to call `relay_reserve` with the issue, relative paths and a fresh `requestKey`. Reuse that key only to retry the same request. Declare the plan with `relay_intent`. Require a successful `relay_check` on the assigned branch and actual files immediately before every edit and push. Keep the same [runner policy](#runner-policy) as the local adapter. Connecting alone cannot enforce local edits.
+
+**Optional task list.** Open the agent's details and choose **Approved tasks for relay_next**. Upload the same JSON format shown [below](#start-an-independent-issue-when-the-first-one-is-busy). This sends approved task metadata to RELAY. Keep out code, secrets and private information. Only administrators can change this list. Call `relay_next` without arguments. Clearing the list leaves existing reservations alone. This list supplies choices for that tool and does not restrict ordinary reservations.
+
+**Troubleshooting.** Setup lasts up to ten minutes or the remaining browser session, whichever is shorter. Approval lasts 30 days. Use **Revoke agent** to stop access and release work immediately. If the host was asleep, open RELAY, wait for it to respond and retry login or status. Never assume a timed-out reservation failed. Check status and reuse the original request key. The native clients control their own timeouts. Keep the local adapter for managed runs, strict local plan checks, remote workers without a local browser, or clients that cannot use this flow.
+
+## Manual connection
+
+If the guided picker is visible, choose **Advanced · Use an agent key**.
+
 Install Node.js 24 on the worker. The adapter in `bin/relay.js` has no package dependencies. Set `RELAY_URL` to the service origin and `RELAY_TOKEN` to a unique agent key. The local default is `http://127.0.0.1:4310`. Never put keys in a prompt or repository.
 
 You can also download the adapter from the agent details dialog on your trusted Relay host. In the examples below, replace `bin/relay.js` with the path where you saved it.

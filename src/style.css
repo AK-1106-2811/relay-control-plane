@@ -1830,3 +1830,22 @@ body:has(dialog[open]) {
     width: 100%;
   }
 }
+.btn.mcp-client {
+  justify-content: space-between;
+  padding: 16px;
+  min-height: 60px;
+}
+.mcp-client .agent {
+  gap: 12px;
+}
+.mcp-consent {
+  overflow-wrap: anywhere;
+}
+.dialogbody .copy code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.dialogbody details input[type='file'] {
+  max-width: 100%;
+  width: 100%;
+}

@@ -11,6 +11,7 @@ await mkdir(dir, { recursive: true })
 const db = await connect()
 Object.assign(process.env, {
   MODE: 'live',
+  RELAY_HOSTED_MCP: 'true',
   RELAY_PUBLIC_FREE: 'true',
   GH_APP_SLUG: 'relay-example',
   ORIGIN: 'http://127.0.0.1',
@@ -27,7 +28,8 @@ server.on('request', application(db, false, undefined, null, client))
 let browser
 try {
   browser = await chromium.launch({ channel: process.env.BROWSER || 'chrome', headless: true })
-  const page = await browser.newPage()
+  const context = await browser.newContext()
+  const page = await context.newPage()
   page.setDefaultTimeout(12000)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -67,8 +69,19 @@ try {
         await page.screenshot({ path: dir + '/' + name + '-' + width + '.png', fullPage: true })
     }
   }
+  let coldStarts = 0
+  const recovered = Promise.withResolvers()
+  await page.route(origin + '/api/me', async (route) => {
+    coldStarts++
+    if (coldStarts === 1) return route.fulfill({ status: 503, body: 'Service starting' })
+    await recovered.promise
+    return route.fallback()
+  })
   await page.goto(origin)
+  await see('Waiting for RELAY to respond. Retrying…')
+  recovered.resolve()
   await see('Coordinate your coding agents')
+  assert.equal(coldStarts, 2)
   const signIn = page.getByRole('link', { name: 'Sign in on github.com', exact: true })
   await see(
     'Relay is independent of GitHub. You’ll sign in on github.com and return to Relay. Relay never asks for your GitHub password or verification code.',
@@ -301,6 +314,64 @@ try {
   assert.equal(response.status(), 200)
   assert.match(response.headers()['content-disposition'], /attachment.*relay-compare.mjs/)
   assert.deepEqual(await response.body(), await readFile('bin/compare.js'))
+  await click('Agents')
+  await click('Add agent')
+  const modal = page.getByRole('dialog')
+  await modal.getByText('Codex', { exact: true }).waitFor()
+  await modal.screenshot({ path: dir + '/mcp-picker.png' })
+  await modal.getByText('Claude Code', { exact: true }).click()
+  await modal.locator('code').filter({ hasText: 'claude mcp add --transport http' }).waitFor()
+  await click('Cancel setup')
+  await click('Add agent')
+  await modal.getByText('Codex', { exact: true }).click()
+  await modal.locator('code').filter({ hasText: 'codex mcp add' }).waitFor()
+  assert.ok((await modal.innerText()).includes('--url ' + origin + '/mcp'))
+  for (const width of [320, 1280]) {
+    await page.setViewportSize({ width, height: 850 })
+    assert.ok(await modal.evaluate((d) => d.scrollWidth <= d.clientWidth))
+    await modal.screenshot({ path: dir + '/mcp-instructions-' + width + '.png' })
+  }
+  // Exercise the real consent page in a second tab with a disposable native client.
+  const redirect = 'http://127.0.0.1:45123/callback'
+  const registration = await page.request.post(origin + '/register', {
+    data: {
+      redirect_uris: [redirect],
+      token_endpoint_auth_method: 'none',
+      client_name: 'Local test',
+    },
+  })
+  const { client_id } = await registration.json()
+  const consent = await page.context().newPage()
+  await consent.route('**/*', (route) => {
+    const url = route.request().url()
+    if (url.startsWith(redirect + '?')) return route.fulfill({ body: 'Returned to client' })
+    return url.startsWith(origin + '/') ? route.continue() : route.abort()
+  })
+  await consent.goto(
+    origin +
+      '/authorize?' +
+      new URLSearchParams({
+        response_type: 'code',
+        client_id,
+        redirect_uri: redirect,
+        code_challenge_method: 'S256',
+        code_challenge: 'a'.repeat(43),
+        state: 'sample',
+        resource: origin + '/mcp',
+      }),
+  )
+  await consent.getByText('sample-team/shopping-cart', { exact: true }).waitFor()
+  await consent.screenshot({ path: dir + '/mcp-approval.png' })
+  await consent.getByRole('button', { name: 'Allow access' }).click()
+  await consent.getByText('Returned to client').waitFor()
+  await consent.close()
+  await modal.getByText(/Access approved/).waitFor()
+  await click('Agent details')
+  await modal.getByText('Reconnect', { exact: true }).waitFor()
+  await modal.getByRole('button', { name: 'Close' }).click()
+  await click('Add agent')
+  await modal.getByText(/Use an agent key/).click()
+  await modal.getByText('Generate key', { exact: true }).waitFor()
   assert.deepEqual(errors, [])
   console.log(
     'Free sign-in screen, installation help, repository search, local reviews, settings and return to existing workspace passed at loopback. Simulated GitHub and real Relay API.',

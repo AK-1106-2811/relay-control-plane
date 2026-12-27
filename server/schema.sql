@@ -86,6 +86,31 @@ CREATE TABLE IF NOT EXISTS free_service (
  singleton boolean primary key check(singleton), app_id text not null, origin text not null
 );
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS login_started timestamptz;
+-- Pending consent ends at sign-out. Approved agents have separate credentials.
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS mcp_client text;
+CREATE TABLE IF NOT EXISTS mcp_clients (
+ id text primary key, redirects jsonb not null, expires timestamptz not null
+);
+CREATE TABLE IF NOT EXISTS mcp_setups (
+ sid text primary key references sessions on delete cascade,
+ repo text not null references repos on delete cascade,
+ agent uuid not null, label text not null, version int,
+ request_hash text unique, request jsonb, expires timestamptz not null
+);
+CREATE TABLE IF NOT EXISTS mcp_grants (
+ agent uuid primary key references agents on delete cascade,
+ client text not null references mcp_clients on delete cascade,
+ version int not null, audience text not null,
+ code_hash text unique, challenge text, callback text, code_until timestamptz,
+ access_hash text unique, refresh_hash text unique, access_until timestamptz,
+ tasks jsonb
+);
+CREATE TABLE IF NOT EXISTS mcp_used_tokens (
+ digest text primary key, agent uuid not null references mcp_grants on delete cascade
+);
+CREATE INDEX IF NOT EXISTS mcp_used_by_agent ON mcp_used_tokens(agent);
+CREATE INDEX IF NOT EXISTS mcp_clients_expiry ON mcp_clients(expires);
+CREATE INDEX IF NOT EXISTS mcp_client_grants ON mcp_grants(client);
 CREATE INDEX IF NOT EXISTS sessions_by_user ON sessions ((profile->>'userId'));
 CREATE TABLE IF NOT EXISTS login_attempts (
  id text primary key, proof text not null, started timestamptz not null default clock_timestamp()

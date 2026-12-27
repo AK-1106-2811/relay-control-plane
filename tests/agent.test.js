@@ -2,12 +2,41 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { application } from '../server/app.js'
 import { seed } from '../server/demo.js'
 import { connect } from './database.js'
 import { addAgent, reserve, release } from '../server/leases.js'
 import { recordReview, instructions, resume } from '../server/conflicts.js'
 import { publish } from '../server/intents.js'
+test('local adapter retries a cold status read but never repeats a write', async (t) => {
+  let reads = 0,
+    writes = 0
+  const server = createServer((req, res) => {
+    if (req.method === 'GET') {
+      if (++reads === 1) return res.writeHead(503).end('Starting')
+      return res.end('[]')
+    }
+    writes++
+    res.writeHead(503).end('{"error":"Unavailable"}')
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const run = async (...args) => {
+    const proc = spawn(process.execPath, ['bin/relay.js', ...args], {
+      env: {
+        ...process.env,
+        RELAY_TOKEN: 'fixture',
+        RELAY_URL: 'http://127.0.0.1:' + server.address().port,
+      },
+    })
+    return (await once(proc, 'close'))[0]
+  }
+  assert.equal(await run('status'), 0)
+  assert.equal(reads, 2)
+  assert.equal(await run('reserve', '42', 'cart.js'), 1)
+  assert.equal(writes, 1)
+})
 test('MCP client reserves once, checks status and receives an actionable conflict', async (t) => {
   const db = await connect()
   t.after(() => db.close())

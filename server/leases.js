@@ -81,7 +81,7 @@ export async function rotateKey(db, repo, id, input, actor) {
   const key = 'rl_' + token()
   const agent = await db.one(
     `update agents set secret=$3, key_version=key_version+1, last_contact=null, key_expires=${keyDeadline}
-      where repo=$1 and id=$2 and key_version=$4 and not revoked
+      where repo=$1 and id=$2 and key_version=$4 and not revoked and mcp_client is null
       returning id,name,key_expires,key_version`,
     [repo, z.uuid().parse(id), hash(key), version, lifetimeHours],
   )
@@ -114,6 +114,7 @@ export async function revoke(db, repo, id) {
     [repo, z.uuid().parse(id)],
   )
   if (!a) fail(404, 'Agent unavailable')
+  await db.all('delete from mcp_grants where agent=$1', [id])
   await db.all('update leases set released=now() where repo=$1 and agent=$2 and released is null', [
     repo,
     id,
@@ -175,9 +176,7 @@ const selection = z
   })
   .strict()
 
-// Pick one complete, independent issue under the ordinary repository lock.
-// Never trim a blocked scope or create a second queue entry for a skipped task.
-export async function reserveNext(db, repo, agent, input) {
+export function validateTasks(input) {
   const data = selection.parse(input)
   if (data.tasks.reduce((n, t) => n + t.paths.length, 0) > 80)
     fail(400, 'Provide at most 80 paths across all tasks.')
@@ -188,6 +187,14 @@ export async function reserveNext(db, repo, agent, input) {
   }))
   if (new Set(tasks.map((t) => t.issue)).size !== tasks.length)
     fail(400, 'Provide distinct issues for independent work.')
+  return { ...data, tasks }
+}
+
+// Pick one complete, independent issue under the ordinary repository lock.
+// Never trim a blocked scope or create a second queue entry for a skipped task.
+export async function reserveNext(db, repo, agent, input) {
+  const data = validateTasks(input)
+  const { tasks } = data
   const config = await reservationConfig(db, repo, false)
   const { name } = await eligibleAgent(db, repo, agent)
   // The colon is outside the namespace of ordinary reservation keys.
@@ -505,7 +512,9 @@ export async function snapshot(db, id, compact = false) {
   if (!repo) fail(404, 'Repository unavailable')
   // A dashboard snapshot can run on one transaction-bound PostgreSQL client.
   const agents = await db.all(
-    `select id,name,seen,revoked,last_contact,key_version,key_expires,
+    `select id,name,seen,revoked,last_contact,key_version,key_expires,mcp_client,
+      mcp_client is not null and not exists(select 1 from mcp_grants g where g.agent=agents.id
+        and (g.access_hash is not null or g.code_until>clock_timestamp())) as disconnected,
       key_expires is not null and key_expires<=clock_timestamp() as expired from agents where repo=$1 order by seen desc`,
     [id],
   )

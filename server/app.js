@@ -1,4 +1,5 @@
 import { publish } from './intents.js'
+import { hostedMcp } from './hosted-mcp.js'
 import express from 'express'
 import { runRoutes, runs, freezeRuns } from './runs.js'
 import { runtime } from './drafts.js'
@@ -46,6 +47,7 @@ export function application(
   const app = express()
   const env = process.env
   const publicFree = !demo && env.MODE === 'live' && env.RELAY_PUBLIC_FREE === 'true'
+  const mcp = !demo && env.MODE === 'live' && !env.PRACTICE_BRANCH && env.RELAY_HOSTED_MCP === 'true'
   const checkPermission = publicFree && permissionGate(db, client)
   const origin = demo ? 'http://127.0.0.1:' + (env.PORT || 4310) : env.ORIGIN
   const cookie = { httpOnly: true, secure: !demo, sameSite: 'lax', path: '/' }
@@ -172,6 +174,7 @@ export function application(
       ...req.user,
       repos,
       connected,
+      ...(mcp && { hostedMcp: true }),
       demo,
       publicFree,
       practiceAvailable: demo || (!publicFree && env.MODE !== 'staging'),
@@ -388,6 +391,7 @@ export function application(
       fail(409, 'Cannot inspect active rules. Check permissions and plan eligibility on GitHub.')
     }
   })
+  if (mcp) hostedMcp(app, db, origin)
   app.post('/api/repos/:repo/agents', async (req, res) =>
     res.json(await req.workspace((t) => addAgent(t, req.repo.id, req.body, req.user.login))),
   )
