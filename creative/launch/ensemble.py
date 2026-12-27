@@ -194,7 +194,7 @@ def collision(t,sec):
         solid(2,1678,303-552*end,199*link,.58+.15*sin(5*t),.17,.31,link,.46+.74*(1-link))
 
 
-def review(t):
+def review(t,request='request'):
     enter=E(14.17,14.94)
     end=E(18.56,19.13)
     push=E(15.58,16.7)
@@ -214,7 +214,7 @@ def review(t):
         x=1320+(1-end)*1143+clear*1330
         y=548+18*cos(t*3)
         sent=t>=20.02
-        plane('request'+str(int(sent)),x,y,1.066,end,-.091,-.17,.016)
+        plane(request+str(int(sent)),x,y,1.066,end,-.091,-.17,.016)
         plane('note',x-16,y+37,1.066,end,-.091,-.17,.016,crop=E(18.74,19.63))
         cursor(x+190,y+318-141*E(19.3,19.97),pulse(20.03),end*(1-clear))
         title('decision',18.95,461,20.49,410-672*clear)

@@ -8,7 +8,8 @@ import zxingcpp
 import numpy as np
 
 video=Path(sys.argv[1]) if len(sys.argv)>1 else Path('output/launch/Relay-Once.mp4')
-duration=29 if video.stem.endswith('-29s') else 25
+teaser=video.stem=='RELAY-Teaser'
+duration=30 if teaser else 29 if video.stem.endswith('-29s') else 25
 assert video.stat().st_size>10000
 ff=imageio_ffmpeg.get_ffmpeg_exe()
 def run(*args,seek=None):
@@ -29,7 +30,17 @@ assert a.std(axis=(1,2)).min()>5
 delta=np.abs(np.diff(a.astype(np.int16),axis=0)).mean(axis=(1,2))
 print('Decoded frames',len(a),'largest mean luma step',delta.max(),'at',delta.argmax()/60)
 assert np.all(delta>0)
-for second in [duration-3.05,duration-2,duration-.1]:
+if teaser:
+    labels=run('-an','-vf','crop=282:40:90:60,scale=141:20','-pix_fmt','gray','-f','rawvideo','-').stdout
+    marks=np.frombuffer(labels,np.uint8).reshape(-1,20,141).astype(np.int16)
+    assert len(marks)==1800 and marks[0].std()>25
+    assert np.abs(marks-marks[0]).mean(axis=(1,2)).max()<8
+    print('Simulation label consistent on every frame')
+    samples=run('-an','-vf','fps=2,scale=960:540','-pix_fmt','gray','-f','rawvideo','-').stdout
+    frames=np.frombuffer(samples,np.uint8).reshape(-1,540,960)
+    assert len(frames)==60 and not any(zxingcpp.read_barcode(im) for im in frames)
+    print('No barcode in 60 samples')
+for second in [] if teaser else [duration-3.05,duration-2,duration-.1]:
     png=run('-frames:v','1','-f','image2pipe','-c:v','png','-',seek=second).stdout
     frame=Image.open(io.BytesIO(png))
     for w in [1920,960]:

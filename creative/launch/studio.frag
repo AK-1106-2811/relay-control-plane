@@ -13,6 +13,30 @@ float box(vec3 p,vec3 b,float r){
 vec2 add(vec2 a,float d,float mat){return d<a.x?vec2(d,mat):a;}
 vec2 scene(vec3 p){
  vec3 q=p;
+ if(kind==7 || kind==8) {
+   // Machined token, with twin edge bands and raised enamel on both faces.
+   float rad=length(p.xy),z=abs(p.z);
+   vec2 b=vec2(rad-.87,z-.103);
+   float d=length(max(b,0.))+min(0.,max(b.x,b.y))-.042;
+   vec2 token=vec2(d,z<.104?3.:1.);
+   token=add(token,length(vec2(rad-.835,z-.143))-.024,6.);
+   token=add(token,length(vec2(rad-.91,z-.072))-.013,6.);
+   vec2 a=p.xy;
+   if(p.z<0.)a.x=-a.x;
+   if(kind==7){
+     float ring=abs(length(a-vec2(-.291,.277)*sign(a.y))-.144)-.036;
+     vec2 v=vec2(.327,.483);
+     float slash=length(a-v*clamp(dot(a,v)/dot(v,v),-1.,1.))-.044;
+     token=add(token,max(min(ring,slash),abs(z-.155)-.022)-.024,5.);
+   } else {
+     a+=vec2(.13,.27);
+     vec2 v=vec2(-.29,.31),w=vec2(.59,.61);
+     float check=min(length(a-v*clamp(dot(a,v)/dot(v,v),0.,1.)),
+                     length(a-w*clamp(dot(a,w)/dot(w,w),0.,1.)));
+     token=add(token,max(check-.076,abs(z-.155)-.023)-.026,5.);
+   }
+   return token;
+ }
  if(kind==6){
    // The status light also serves as the baton in the handoff.
    return vec2(length(p)-.95,1.);
@@ -96,13 +120,20 @@ void main(){
  float l=dot(N,normalize(vec3(-.54,.83,.52)));
  vec3 base=kind==0?vec3(.032,.365,1.):vec3(1.,.56,.026);
  if(kind==5)base=vec3(.05,.86,.58);
+ if(kind==9)base=vec3(.58,.26,1.);
  if(kind==6)base=vec3(.052,.81,.22);
+ if(kind==7 || kind==8)base=vec3(.017,.64,.37);
  if(h.y==4.||h.y==2.)base=vec3(.334,.221,.99);
  vec3 col=base*(.87+.23*l+.14*N.y)+.08*env(R);
  float gloss=pow(max(0.,dot(R,normalize(vec3(-.61,.57,.62)))),46.);
  col+=.72*gloss+.3*f+.39*smoothstep(1.9,2.8,env(R).r);
  if(h.y==3.||h.y==6.)col=env(R)*vec3(.72,.8,.98)+.06+f*.3;
  if(h.y==5.)col=vec3(.93,.955,1.)*(.925+.13*l)+.09*env(R);
+ if((kind==7 || kind==8) && h.y==1.) {
+   float band=exp(-sq((p.x-.53*p.y+R.x*1.42)*3.7));
+   col*=.88+.14*p.y-.18*p.x;
+   col+=vec3(.20,.25,.19)*band+.16*pow(length(p.xy),5.);
+ }
  if(h.y==7.){
    col=vec3(.025,.029,.10)+.098*env(R)+.47*f+gloss*.65;
    if(kind!=4){

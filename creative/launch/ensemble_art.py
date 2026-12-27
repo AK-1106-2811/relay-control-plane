@@ -142,15 +142,17 @@ for state in range(4):
     txt(961,384,'Request changes' if state<3 else 'Sent to Blue',31,650,white,'mm')
     save('review'+str(state),True)
 
-for sent in (False,True):
+def request_card(sent,filename='cart.ts',key='request'):
     panel(940,484)
     agent(48,45,0,51)
-    txt(889,71,'#241   cart.ts',30,550,muted,'rm',True)
+    txt(889,71,'#241   '+filename,30,550,muted,'rm',True)
     txt(47,172,'Request changes' if not sent else 'Changes requested',49,650,k=-2)
     rect(49,232,842,86,18,'#f6f9fa',line,2)
     rect(48,358,844,81,19,green if sent else dark)
     txt(470,397,'Sent to Blue' if sent else 'Send change request',32,650,white,'mm')
-    save('request'+str(int(sent)),True)
+    save(key+str(int(sent)),True)
+for sent in (False,True):
+    request_card(sent)
 init(761,60)
 txt(0,29,'Test applying the coupon twice.',38,550,ink,k=-1.26)
 save('note')
