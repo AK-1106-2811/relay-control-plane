@@ -45,7 +45,9 @@ Signed-in users can download **relay-compare.mjs** from **Quick start**. Use the
 node bin/compare.js --screen main payment checkout --trusted-test node --test test/cart.test.js
 ~~~
 
-A passing pair skips the standalone controls. A failing test triggers the base and individual checks before Relay repeats a suspect combination. Controls are shared across failed pairs. Inspect the result for skipped tests. A successful screen alone cannot certify either input. Use an isolated trusted checkout without credentials. The hosted dashboard never runs branch code. A similar-calculation warning in JavaScript or TypeScript is a reason to test, and cannot prove that two formulas cause a bug.
+A passing pair skips the standalone controls. A failing test triggers the base and individual checks before Relay repeats a suspect combination. Controls are shared across failed pairs. Inspect the result for skipped tests. A successful screen alone cannot certify either input. Use an isolated trusted checkout without credentials. The hosted dashboard never runs branch code.
+
+Local review can flag simple JavaScript, TypeScript and Python expressions such as `price * 0.9`, `total - total * 0.1` and `total *= 0.9`. A call like `applyDiscount(total)` alongside a reduction is a weaker clue. Relay cannot see what the helper does from its name. Test the actual checkout path and assert the final price. Two separate previews could each display 90 correctly while two sequential reductions would charge 81. Record what you tested when reviewing the proposals.
 
 ## Scripted results on Windows
 

@@ -81,13 +81,13 @@ test('mixed repositories isolate forks, retain agent controls and require indepe
     assert.equal(await db.one('select error from jobs'), undefined)
     return db.all('select * from pulls order by num')
   }
-  const sign = (p, userId) =>
+  const sign = (p, userId, override = false) =>
     db.tx((tx) =>
       attest(
         tx,
         id,
         p.num,
-        { digest: p.detail.digest, note: 'Read the patch and checked the tests' },
+        { digest: p.detail.digest, note: 'Read the patch and checked the tests', override },
         'user' + userId,
         { userId },
       ),
@@ -172,6 +172,12 @@ test('mixed repositories isolate forks, retain agent controls and require indepe
   assert.equal(dup[0].status, 'Overlap')
   assert.equal(dup[2].status, 'Overlap')
   await assert.rejects(sign(dup[2], '9'), { status: 409 })
+  await assert.rejects(sign(dup[0], '9', true), { status: 409 })
+  await assert.rejects(sign(dup[2], '3', true), { status: 403 })
+  await sign(dup[2], '9', true)
+  const overridden = await run()
+  assert.equal(overridden[2].status, 'Verified')
+  assert.equal(overridden[0].status, 'Overlap')
   files[2] = file('tax.js', 'Private change')
   prs[2].head.sha = 'new'
   delete files[2].patch

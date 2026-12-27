@@ -376,13 +376,15 @@ try {
     base: { repo: { id: 708 }, ref: 'main', sha: 'base' },
   }
   const checks = []
+  const proposals = [pr]
   const client = async () => async (path, method, data) => {
-    if (path.startsWith('/pulls?')) return [pr]
+    if (path.startsWith('/pulls?')) return proposals
+    if (path === '/pulls/44') return proposals[1]
     if (path === '/pulls/' + pr.number) return pr
-    if (path.startsWith('/pulls/' + pr.number + '/files?'))
+    if (path.startsWith('/pulls/' + pr.number + '/files?') || path.startsWith('/pulls/44/files?'))
       return [
         {
-          filename: 'cart.js',
+          filename: path.startsWith('/pulls/44/') ? 'preview.js' : 'cart.js',
           status: 'added',
           additions: 1,
           deletions: 0,
@@ -568,6 +570,29 @@ try {
   await confirm.click()
   await wait('Confirmation recorded. Rechecking the revision.')
   await checkReview('success')
+  proposals.push({
+    ...pr,
+    number: 44,
+    title: 'Preview the price',
+    head: { ...pr.head, ref: 'preview', sha: 'abcde12345' },
+  })
+  await enqueue(db, repo.id)
+  await checkReview('failure')
+  await page.reload()
+  const review = page.locator('article').filter({ hasText: '#43 · Allow a discount code' })
+  const override = review.getByRole('button', { name: 'Override overlap and recheck' })
+  await override.waitFor()
+  assert.ok(await override.isDisabled())
+  await review
+    .getByLabel(/Why is the overlap safe/)
+    .fill('Preview and purchase run separately. Combined test passed.')
+  await override.click()
+  await wait('Confirmation recorded. Rechecking the revision.')
+  await checkReview('success')
+  await page.reload()
+  await wait('Overlap overridden by kim')
+  await wait('Review this overlap')
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
   console.log('Repository setup, local confirmation, provider selection and policy change passed.')
   await page.setViewportSize({ width: 320, height: 844 })
   await click('Sign out everywhere')

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { enqueue, fail, hash, lock, log } from './db.js'
-import { calculation, editSpan, separate } from './edits.js'
+import { boilerplateLines, calculation, editSpan, separate } from './edits.js'
 
 // Configuring a provider on a host never opts a tenant into sharing code.
 export function providerReady(env = process.env) {
@@ -67,27 +67,33 @@ export function validateProvider(env) {
 function describeChange(file) {
   const lines = file.patch?.split('\n') || []
   const edits = []
-  let next, start, first
-  for (const line of lines) {
+  let next, start
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)
     if (hunk) {
       next = Number(hunk[1])
       continue
     }
     if (line.startsWith('+') || line.startsWith('-')) {
-      edits.push(line)
-      if (line.startsWith('+')) {
-        if (next > 0) start ??= next
-        first ??= line.slice(1)
+      const skip = boilerplateLines(file.filename, lines, index)
+      if (skip) {
+        index += skip - 1
+        if (line.startsWith('+')) next += skip
+        continue
       }
+      edits.push(line)
+      if (line.startsWith('+') && next > 0) start ??= next
     }
     if (line.startsWith(' ') || line.startsWith('+')) next++
   }
-  const useful = first !== undefined && edits.some((l) => l[0] === '+' && /[\p{L}\p{N}]/u.test(l))
+  const useful = edits.some((l) => l[0] === '+' && /[\p{L}\p{N}]/u.test(l))
   return {
     path: file.filename,
     span: editSpan(file),
-    calculations: /\.[cm]?[jt]sx?$/i.test(file.filename) ? edits.map(calculation).filter(Boolean) : [],
+    calculations: /\.(?:[cm]?[jt]sx?|pyi?)$/i.test(file.filename)
+      ? edits.map(calculation).filter(Boolean)
+      : [],
     line: start,
     signature: useful ? hash(JSON.stringify(edits)) : null,
     paths: [file.filename, file.previous_filename].filter((p) => typeof p === 'string' && p.length),
@@ -103,9 +109,28 @@ export function indexChanges(files) {
   for (const change of changes) {
     for (const p of change.paths) paths.set(pathKey(p), change)
     if (change.signature) signatures.set(change.signature, change)
-    for (const formula of change.calculations) calculations.set(formula, change)
+    for (const formula of change.calculations) {
+      calculations.set(formula, change)
+      if (formula.startsWith('reduction:')) calculations.set('reduction', change)
+    }
   }
   return { changes, paths, signatures, calculations }
+}
+
+// A helper name suggests a test to run. It cannot tell us the rate or
+// even whether this particular call changes the total.
+function calculationWarning(change, calculations) {
+  let possible
+  for (const key of change.calculations) {
+    if (key === 'discount-call') possible ||= calculations.get('reduction')
+    else {
+      const other = calculations.get(key)
+      if (other) return `Similar calculation in ${change.path} and ${other.path}`
+      if (key.startsWith('reduction:')) possible ||= calculations.get('discount-call')
+    }
+  }
+  if (possible)
+    return `Possible discount call and price reduction in ${change.path} and ${possible.path}`
 }
 
 export function localReview(target, peers) {
@@ -117,12 +142,13 @@ export function localReview(target, peers) {
     const theirs = (peer.changes ??= indexChanges(peer.files))
     for (const change of ours.changes) {
       const duplicate = theirs.signatures.get(change.signature)
-      const similar = change.calculations.map((f) => theirs.calculations.get(f)).find(Boolean)
       const sameFile = change.paths.map((p) => theirs.paths.get(pathKey(p))).find(Boolean)
       const match = duplicate || sameFile
-      if (!duplicate && similar && warnings.length < 12) {
+      const signal =
+        !duplicate && warnings.length < 12 && calculationWarning(change, theirs.calculations)
+      if (signal) {
         warnings.push(
-          `#${peer.pr.number} · Similar calculation in ${change.path} and ${similar.path}. Run the combined test to check whether the same operation happens twice.`.slice(
+          `#${peer.pr.number} · ${signal}. Run the combined test to check whether the same operation happens twice.`.slice(
             0,
             800,
           ),
@@ -177,18 +203,22 @@ export async function coreVerdict(db, repo, x, scope, digest) {
       signable: false,
       reason: [scope.warning, verdict.conflicts && verdict.reason].filter(Boolean).join(' '),
     }
-  if (!verdict.signable) return verdict
+  if (verdict.status === 'Overlap') verdict.overridable = true
   return humanVerdict(db, repo, x, digest, verdict)
 }
 
 // Run only after local eligibility or a complete passing model assessment.
 export async function humanVerdict(db, repo, x, digest, verdict) {
-  const independent = repo.independent_review || x.contribution
+  const overlap = verdict.overridable
+  const independent = overlap || repo.independent_review || x.contribution
   const model = verdict.status === 'Verified'
   const checks = model ? 'AI checks passed. ' : 'Local checks passed. '
   if (independent && !x.pr.user?.id)
     return {
-      status: 'Needs review',
+      ...verdict,
+      status: overlap ? 'Overlap' : 'Needs review',
+      signable: false,
+      overridable: false,
       reason: 'GitHub must identify the author before independent review.',
     }
   const decision = await db.one(
@@ -197,6 +227,12 @@ export async function humanVerdict(db, repo, x, digest, verdict) {
     [repo.id, x.pr.number, digest, Boolean(independent), String(x.pr.user?.id)],
   )
   if (!decision) {
+    if (overlap)
+      return {
+        ...verdict,
+        reason:
+          'A different reviewer can override this overlap after checking all related proposals and tests.',
+      }
     if (independent && !x.contribution)
       return {
         ...verdict,
@@ -217,7 +253,11 @@ export async function humanVerdict(db, repo, x, digest, verdict) {
     ...verdict,
     status: 'Verified',
     signable: false,
-    reason: checks + decision.actor + ' confirmed the requirements and reviewed related changes.',
+    ...(overlap ? { overridable: false, overridden: true } : {}),
+    reason: overlap
+      ? decision.actor +
+        ' reviewed the related changes and overrode the local overlap for this revision.'
+      : checks + decision.actor + ' confirmed the requirements and reviewed related changes.',
     decision,
   }
 }
@@ -226,6 +266,7 @@ const approval = z
   .object({
     digest: z.string().regex(/^[a-f0-9]{64}$/),
     note: z.string().trim().min(10).max(500),
+    override: z.boolean().optional(),
   })
   .strict()
 export async function attest(
@@ -244,11 +285,16 @@ export async function attest(
     id,
     z.coerce.number().int().positive().parse(num),
   ])
+  const overlap =
+    p?.status === 'Overlap' &&
+    p.detail.overridable &&
+    ['core', 'contribution'].includes(p.detail.engine) &&
+    p.detail.conflicts?.length > 0
   if (
     !p ||
-    p.status !== 'Needs review' ||
+    !(overlap || (p.status === 'Needs review' && p.detail.signable)) ||
+    Boolean(data.override) !== Boolean(overlap && !requestChanges) ||
     p.detail.confirming ||
-    !p.detail.signable ||
     Boolean(p.detail.independent) !== repo.independent_review ||
     (p.detail.contribution
       ? !repo.mixed || p.detail.engine !== 'contribution'
@@ -261,7 +307,7 @@ export async function attest(
   )
     fail(409, 'This review cannot be approved. Refresh and inspect the latest revision.')
   if (
-    (reviewer || p.detail.contribution || repo.independent_review) &&
+    (overlap || reviewer || p.detail.contribution || repo.independent_review) &&
     (!userId || !p.detail.author || p.detail.author === String(userId))
   )
     fail(403, 'An independent reviewer is required for this pull request.')
@@ -281,7 +327,7 @@ export async function attest(
     )
     await db.all('delete from attestations where repo=$1 and num=$2', [id, p.num])
     await db.all(
-      `update pulls set detail=detail || '{"signable":false,"requesting":true}'::jsonb where repo=$1 and num=$2`,
+      `update pulls set detail=detail || '{"signable":false,"overridable":false,"requesting":true}'::jsonb where repo=$1 and num=$2`,
       [id, p.num],
     )
     await log(
@@ -300,7 +346,12 @@ export async function attest(
     db,
     id,
     'review',
-    actor + ' confirmed #' + p.num + ' at ' + p.sha.slice(0, 12) + '. Rechecking before publishing.',
+    actor +
+      (overlap ? ' overrode the overlap on #' : ' confirmed #') +
+      p.num +
+      ' at ' +
+      p.sha.slice(0, 12) +
+      '. Rechecking before publishing.',
   )
   // Rerun this check without republishing every unchanged peer.
   await db.all(

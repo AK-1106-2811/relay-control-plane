@@ -30,6 +30,71 @@ test('local checks compare edits across files and follow renames with bounded an
   assert.equal(report.annotations[0].start_line, 1)
   assert.equal(report.annotations[0].path, 'docs/now')
 })
+test('only static imports and directives drop out of cross-file duplicate signatures', () => {
+  function pair(a, b = a, ext = 'tsx', same = false) {
+    return localReview({ files: [file('a.' + ext, a)] }, [
+      { pr: { number: 2 }, files: [file((same ? 'a.' : 'b.') + ext, b)] },
+    ])
+  }
+  for (const line of [
+    "import React from 'react'",
+    'import {x} from "pkg";',
+    "import './base.css'",
+    "'use client'",
+    '  "use strict";',
+    "'use server'",
+  ]) {
+    assert.equal(pair(line).status, 'Needs review')
+    assert.equal(pair(line, line, 'tsx', true).conflicts[0].relation, 'uncertain')
+  }
+  assert.equal(pair('from shop import cart', undefined, 'py').status, 'Needs review')
+  assert.equal(pair("import {\n+  Button,\n+  Input,\n+} from 'ui'").status, 'Needs review')
+  assert.equal(pair('from shop import (\n+ cart,\n+ tax,\n+)', undefined, 'py').status, 'Needs review')
+  for (const line of [
+    "import('pkg')",
+    "import x from 'pkg'; charge()",
+    "'use client'; charge()",
+    'return price * 0.9',
+  ])
+    assert.equal(pair(line).conflicts[0].relation, 'duplicate')
+  const mixed = pair("'use client'\n+import {x} from 'a'\n+charge()", 'charge()')
+  assert.equal(mixed.conflicts[0].relation, 'duplicate')
+  assert.equal(mixed.annotations[0].start_line, 3)
+})
+
+test('discount variants prompt combined testing in either direction without asserting equivalence', () => {
+  for (const ext of ['js', 'py']) {
+    const pr = (number, line) => ({ pr: { number }, files: [file(number + '.' + ext, line)] })
+    const a = pr(1, 'return price * 0.9')
+    const inline =
+      ext === 'py' ? 'def fee(total): return total * 0.9' : 'function fee(total) { return total * 0.9; }'
+    assert.equal(localReview(a, [pr(2, inline)]).warnings.length, 1)
+    if (ext === 'js')
+      assert.equal(localReview(a, [pr(2, 'const fee = total => total * 0.9')]).warnings.length, 1)
+    for (const line of [
+      'return total * 0.9',
+      'return total - total * 0.1',
+      'total *= .90;',
+      'return applyDiscount(total)',
+    ]) {
+      const b = pr(2, line)
+      for (const result of [localReview(a, [b]), localReview(b, [a])]) {
+        assert.equal(result.status, 'Needs review')
+        assert.match(result.warnings[0], /combined test/)
+        if (line.includes('Discount')) assert.match(result.warnings[0], /Possible/)
+      }
+    }
+    for (const line of [
+      'return total * 0.8',
+      'return total - tax * 0.1',
+      'return total - total * 0.2',
+      'return convert(total)',
+    ])
+      assert.deepEqual(localReview(a, [pr(2, line)]).warnings, [])
+    assert.equal(localReview(a, [pr(2, 'return price * 0.9')]).status, 'Overlap')
+  }
+})
+
 test('a model is optional and must be completely configured over HTTPS', () => {
   validateProvider({})
   assert.equal(provider({}), null)
@@ -64,7 +129,7 @@ test('two-agent live API, repository isolation, explicit AI consent and scoped h
     repo = { id, installation: '66', name: 'demo/code', branch: 'main' }
   await db.all("insert into sessions values($1,$2,now()+interval '15 minutes')", [
     hash('sid'),
-    JSON.stringify({ login: 'sam', repos: [repo] }),
+    JSON.stringify({ login: 'sam', userId: '2', repos: [repo] }),
   ])
   const api = async (path, body, status = 200, sid = 'sid') => {
     const r = await fetch('http://127.0.0.1:' + server.address().port + '/api/' + path, {
@@ -155,13 +220,51 @@ test('two-agent live API, repository isolation, explicit AI consent and scoped h
     assert.equal(await db.one('select error from jobs'), undefined)
     return db.all('select * from pulls order by num')
   }
-  let [p] = await run()
+  let [p, peer] = await run()
   assert.equal(p.status, 'Overlap')
   assert.equal(checks[0].output.annotations[0].path, 'src/1.js')
   assert.equal(checks[1].conclusion, 'failure')
   const confirm = 'repos/5/reviews/1/confirm',
     note = 'Checked the issue and test results'
   await api(confirm, { digest: p.detail.digest, note }, 409)
+  assert.equal(p.detail.overridable, true)
+  const override = {
+    digest: p.detail.digest,
+    note: 'Separate runtime targets, both test suites pass together.',
+    override: true,
+  }
+  await api('repos/5/reviews/2/confirm', { ...override, digest: peer.detail.digest }, 403)
+  await api(confirm, { ...override, note: '  yes  ' }, 400)
+  await api(confirm, override)
+  await api(confirm, override, 409)
+  ;[p, peer] = await run()
+  assert.equal(p.status, 'Verified')
+  assert.equal(p.detail.decision.note, override.note)
+  assert.equal(p.detail.overridden, true)
+  assert.equal(peer.status, 'Overlap')
+  assert.equal(peer.detail.overridable, true)
+  assert.equal(checks.at(-1).conclusion, 'success')
+  assert.ok(!checks.at(-1).output.summary.includes(override.note))
+  await run(true)
+  assert.equal(checks.at(-1).conclusion, 'success')
+  prs[1].head.sha = 'updated-peer'
+  await run(true)
+  assert.equal(checks.at(-1).conclusion, 'failure')
+  ;[p] = await run()
+  assert.equal(p.status, 'Overlap')
+  assert.equal(p.detail.decision, undefined)
+  await api(confirm, override, 409)
+  files[1] = file('src/2.js', "import React from 'react'")
+  files[0] = file('src/1.js', "import React from 'react'")
+  prs[0].head.sha = 'import-one'
+  prs[1].head.sha = 'import-two'
+  const imports = await run()
+  assert.deepEqual(
+    imports.map((r) => r.status),
+    ['Needs review', 'Needs review'],
+  )
+  files[0] = file('src/1.js', 'x'.repeat(700))
+  prs[0].head.sha = 'restored'
   files[1] = file('src/2.js', 'y'.repeat(700))
   prs[1].head.sha = 'revised'
   ;[p] = await run()
@@ -171,6 +274,7 @@ test('two-agent live API, repository isolation, explicit AI consent and scoped h
   await run()
   assert.equal(checks.length, count)
   const data = { digest: p.detail.digest, note }
+  await api(confirm, { ...data, override: true }, 409)
   await api('repos/6/reviews/1/confirm', data, 403)
   await api(confirm, { digest: '0'.repeat(64), note }, 409)
   await api(confirm, { ...data, note: 'yes' }, 400)

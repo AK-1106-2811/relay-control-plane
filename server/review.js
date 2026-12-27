@@ -1,5 +1,4 @@
 import { audit, complete, describe, fingerprint } from './verify.js'
-import { calculation } from './edits.js'
 
 const size = (value) => Buffer.byteLength(JSON.stringify(value))
 const limit = () => Number(process.env.MAX_CONTEXT_BYTES || 160000)
@@ -58,14 +57,15 @@ export async function loadPatch(call, pr, heartbeat) {
 export function prepare(x) {
   const { pr, issue } = x
   x.description = describe(x)
-  x.calculation = x.files.some(
-    (f) => /\.[cm]?[jt]sx?$/i.test(f.filename) && f.patch?.split('\n').some((line) => calculation(line)),
-  )
   x.bytes = size(x.description)
   x.requirement = issue && { number: issue.number, title: issue.title, body: issue.body }
   x.version = fingerprint([
     'review-v2',
-    ...(x.lease?.section ? ['section', x.lease.section, x.mergeBase] : []),
+    // Section separation depends on the reported line counts as well as the
+    // patch. A change in either must invalidate an earlier review.
+    ...(x.lease?.section
+      ? ['section', x.lease.section, x.mergeBase, x.files.map((f) => [f.additions, f.deletions])]
+      : []),
     pr.head.repo?.id,
     pr.head.ref,
     pr.user?.id,

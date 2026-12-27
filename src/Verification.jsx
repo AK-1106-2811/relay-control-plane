@@ -348,8 +348,9 @@ export function ReviewActions({ pull, repo, user, busy, change, setToast, review
     user.userId &&
     (d.request.actor_id === user.userId || (!reviewer && d.author && user.userId !== d.author))
   const url = 'https://github.com/' + repo.name + '/pull/' + num
+  const overlap = status === 'Overlap' && d.overridable
   const signable =
-    status === 'Needs review' &&
+    (overlap || (status === 'Needs review' && d.signable)) &&
     (d.contribution
       ? repo.mixed && d.engine === 'contribution'
       : d.engine === repo.verifier &&
@@ -357,7 +358,6 @@ export function ReviewActions({ pull, repo, user, busy, change, setToast, review
           (d.engine === 'model' && repo.independent_review && d.spec === 'pass'))) &&
     Boolean(d.independent) === Boolean(repo.independent_review) &&
     !d.confirming &&
-    d.signable &&
     !user.practice &&
     !user.demo
   const copy = async () => {
@@ -457,7 +457,9 @@ export function ReviewActions({ pull, repo, user, busy, change, setToast, review
       )}
       {d.decision && (
         <div className="review-proof">
-          <strong>Confirmed by {d.decision.actor}</strong>
+          <strong>
+            {d.overridden ? 'Overlap overridden' : 'Confirmed'} by {d.decision.actor}
+          </strong>
           <p>{d.decision.note}</p>
         </div>
       )}
@@ -470,18 +472,29 @@ export function ReviewActions({ pull, repo, user, busy, change, setToast, review
         </p>
       ))}
       {signable &&
-      (reviewer || d.contribution || repo.independent_review) &&
+      (overlap || reviewer || d.contribution || repo.independent_review) &&
       (!d.author || !user.userId || d.author === user.userId) ? (
         <p>Ask another reviewer to confirm this pull request.</p>
       ) : (
         signable && (
           <div className="review-proof stack">
-            <h3>{requesting ? 'Request a correction' : 'Review this revision'}</h3>
+            <h3>
+              {requesting
+                ? 'Request a correction'
+                : overlap
+                  ? 'Review this overlap'
+                  : 'Review this revision'}
+            </h3>
             <a className="btn" href={url + '/files'} target="_blank" rel="noreferrer">
               Inspect changes on GitHub <ExternalLink size={15} />
             </a>
             <label>
-              {requesting ? 'What needs to change in' : 'What did you verify for'} {sha.slice(0, 10)}?
+              {requesting
+                ? 'What needs to change in'
+                : overlap
+                  ? 'Why is the overlap safe for'
+                  : 'What did you verify for'}{' '}
+              {sha.slice(0, 10)}?
               <textarea
                 rows={3}
                 maxLength={500}
@@ -506,6 +519,11 @@ export function ReviewActions({ pull, repo, user, busy, change, setToast, review
                   : 'The assigned agent can read this note through Relay.'}{' '}
                 The note stays out of the GitHub check.
               </p>
+            ) : overlap ? (
+              <p>
+                Inspect every related proposal and the combined test results. Explain why the changes can
+                coexist. This override applies only to this pull request and its current comparison.
+              </p>
             ) : (
               <p>
                 Confirm only after checking {d.contribution ? 'the stated purpose' : 'the issue'}, tests
@@ -518,14 +536,18 @@ export function ReviewActions({ pull, repo, user, busy, change, setToast, review
               onClick={() =>
                 change(
                   '/reviews/' + num + (requesting ? '/request-changes' : '/confirm'),
-                  { digest: d.digest, note },
+                  { digest: d.digest, note, ...(overlap && !requesting ? { override: true } : {}) },
                   requesting
                     ? 'Changes requested. Rechecking the revision.'
                     : 'Confirmation recorded. Rechecking the revision.',
                 )
               }
             >
-              {requesting ? 'Send change request' : 'Confirm review and recheck'}
+              {requesting
+                ? 'Send change request'
+                : overlap
+                  ? 'Override overlap and recheck'
+                  : 'Confirm review and recheck'}
             </button>
             {user.userId && (
               <button className="btn" disabled={busy} onClick={() => setRequesting(!requesting)}>

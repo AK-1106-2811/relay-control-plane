@@ -266,8 +266,8 @@ function assessment(x, all, repo, model) {
   const mode = x.contribution ? 'contribution' : model && !repo.verifier ? 'custom' : engine(repo)
   const scope = scopeFor(x, all, mode, repo.ready_only)
   const digest = fingerprint([
-    'gate-v2',
-    ...(x.calculation ? ['check-calculations-v1'] : []),
+    // A decision made before import filtering could cover different evidence.
+    scope.peers.length ? 'gate-v3' : 'gate-v2',
     repo.id,
     repo.installation,
     mode,
@@ -443,7 +443,7 @@ export async function sync(db, j, repo, call, model) {
   }
   const pending = new Map(changed.map((c) => [c.x, c]))
   const byNumber = new Map(all.map((x) => [x.pr.number, x]))
-  // A conflict found in either direction must prevent the other side from passing.
+  // Only a local finding already reviewed for this exact peer can be waived.
   for (const x of all) {
     const current = pending.get(x)
     const report = current?.detail || x.old?.detail
@@ -451,6 +451,8 @@ export async function sync(db, j, repo, call, model) {
       const peer = byNumber.get(conflict.number)
       if (!peer) continue
       let other = pending.get(peer)
+      const reviewed = other?.detail || peer.old?.detail
+      if (reviewed?.overridden && reviewed.conflicts.some((c) => c.number === x.pr.number)) continue
       if (!other && (peer.old?.status === 'Verified' || peer.old?.detail.signable)) {
         await guard(db, j, repo)
         const check = await publish(peer, () => start(call, peer.pr.head.sha))
