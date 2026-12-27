@@ -1,12 +1,16 @@
 # Connecting agents
 
-## Guided connection for Codex and Claude Code
+## Guided connection
 
-On a host with [hosted MCP enabled](OPERATIONS.md#hosted-mcp-pilot), use a private test repository and a local CLI. MCP is the protocol the coding client uses to call RELAY tools. The client still needs its own GitHub access and a separate checkout.
+On a host with [hosted MCP enabled](OPERATIONS.md#hosted-mcp-pilot), use a private test repository. MCP is the protocol the coding app uses to call RELAY tools. Choose the model inside your app. Switching models in one worker can reuse the same connection. Give independent workers separate connections and checkouts, even when they use the same model. The client still needs its own GitHub access.
 
-1. Sign in to RELAY in your default browser. Select the correct repository, open **Agents → Add agent**, then choose **Codex** or **Claude Code**. Start just one setup at a time. A new setup replaces the previous pending request in this browser session.
-2. In the project terminal, run the displayed command. Codex can start sign-in immediately. If needed, run the displayed login command. For Claude Code, run both commands in order. The generated connection name distinguishes workers. No adapter download or copied secret is needed.
-3. Check the repository and agent on the approval screen in the same browser. Only approve the request you just started on this computer. The name is your label and does not prove which program is asking. Approval returns to a local port opened by the CLI. Never share the return URL.
+1. Sign in to RELAY in your default browser. Select the correct repository, open **Agents → Add agent**, then choose your app. Start just one setup at a time. A new setup replaces the previous pending request in this browser session.
+2. Follow the instructions for the selected app. The generated connection name distinguishes workers. No adapter download or copied secret is needed for hosted MCP.
+   - **Codex or Claude Code** — Run the displayed command in your project terminal. Codex can start sign-in immediately. If needed, run the displayed login command. For Claude Code, run both commands in order.
+   - **Cursor** — Select **Open in Cursor**, review the generated name and URL and install. Choose Connect in the MCP settings. If the [installation link](https://cursor.com/docs/context/mcp/install-links) does not open the editor, merge the displayed entry into your existing MCP configuration.
+   - **Antigravity** — Add the displayed name and server URL in [MCP settings](https://antigravity.google/docs/mcp/). Use automatic OAuth. Alternatively run the generated CLI command and authenticate in `/mcp`.
+   - **Other MCP client** — Add the displayed server URL using Streamable HTTP. Your client needs public dynamic registration, a local HTTP callback and OAuth with S256 proof. Use the example JSON only if your app supports that format. If the app supports only local MCP, use the manual adapter. If you build your own runner, it can call the [HTTP API](#http-contract) using an agent key. A model without a tool-capable runner cannot contact RELAY by itself.
+3. Check the repository, agent and return address on the approval screen in the same browser. Only approve the request you just started. The name is your label and does not prove which program is asking. Cursor and Antigravity can return through their own sign-in pages. Never share the return URL.
 4. Open a new client session. Ask it to call `relay_status`. An empty result means it has no assignments. Check **Last contact** in RELAY. The timestamp records a recent tool request, not a continuous connection. If sign-in expires, sign back in to RELAY and restart setup. For an existing worker choose **Reconnect**. This replaces its prior authorization and clears the optional task list. If the client already has the connection, use the login command again.
 5. Try a small issue. Ask the client to call `relay_reserve` with the issue, relative paths and a fresh `requestKey`. Reuse that key only to retry the same request. Declare the plan with `relay_intent`. Require a successful `relay_check` on the assigned branch and actual files immediately before every edit and push. Keep the same [runner policy](#runner-policy) as the local adapter. Connecting alone cannot enforce local edits.
 

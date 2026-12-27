@@ -319,6 +319,44 @@ try {
   const modal = page.getByRole('dialog')
   await modal.getByText('Codex', { exact: true }).waitFor()
   await modal.screenshot({ path: dir + '/mcp-picker.png' })
+  for (const app of ['Cursor', 'Antigravity', 'Other MCP client']) {
+    await modal.getByText(app, { exact: true }).click()
+    await modal.getByText(origin + '/mcp', { exact: true }).waitFor()
+    await modal.locator('summary').last().click()
+    const json = await modal.locator('code').filter({ hasText: 'mcpServers' }).innerText()
+    const [[name, config]] = Object.entries(JSON.parse(json).mcpServers)
+    assert.match(name, /^relay-[a-f0-9]{8}$/)
+    assert.deepEqual(
+      config,
+      app === 'Antigravity' ? { serverUrl: origin + '/mcp' } : { url: origin + '/mcp' },
+    )
+    if (app === 'Cursor') {
+      const link = new URL(
+        await modal.getByRole('link', { name: 'Open in Cursor' }).getAttribute('href'),
+      )
+      assert.equal(
+        link.protocol + '//' + link.host + link.pathname,
+        'cursor://anysphere.cursor-deeplink/mcp/install',
+      )
+      assert.equal(link.searchParams.get('name'), name)
+      assert.deepEqual(
+        JSON.parse(Buffer.from(link.searchParams.get('config'), 'base64').toString()),
+        config,
+      )
+    }
+    if (app === 'Antigravity') {
+      await modal.getByText('Using the Antigravity CLI?').click()
+      await modal
+        .getByText('agy mcp add --type http ' + name + ' ' + origin + '/mcp', { exact: true })
+        .waitFor()
+    }
+    for (const width of [320, 1280]) {
+      await page.setViewportSize({ width, height: 850 })
+      assert.ok(await modal.evaluate((d) => d.scrollWidth <= d.clientWidth), app + ' dialog overflow')
+    }
+    await click('Cancel setup')
+    await click('Add agent')
+  }
   await modal.getByText('Claude Code', { exact: true }).click()
   await modal.locator('code').filter({ hasText: 'claude mcp add --transport http' }).waitFor()
   await click('Cancel setup')

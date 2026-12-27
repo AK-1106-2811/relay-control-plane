@@ -45,6 +45,7 @@ import {
 import claude from '@lobehub/icons-static-svg/icons/claude-color.svg'
 import codex from '@lobehub/icons-static-svg/icons/openai.svg'
 import cursor from '@lobehub/icons-static-svg/icons/cursor.svg'
+import antigravity from '@lobehub/icons-static-svg/icons/antigravity-color.svg'
 import gemini from '@lobehub/icons-static-svg/icons/gemini-color.svg'
 import github from '@lobehub/icons-static-svg/icons/github.svg'
 import '@fontsource-variable/inter'
@@ -73,7 +74,13 @@ const nav = [
   ['Settings', Settings],
   ['Quick start', BookOpen],
 ]
-const logos = { 'Claude Code': claude, Codex: codex, Cursor: cursor, Gemini: gemini }
+const logos = {
+  'Claude Code': claude,
+  Codex: codex,
+  Cursor: cursor,
+  Antigravity: antigravity,
+  Gemini: gemini,
+}
 const gh = <img src={github} width="20" alt="GitHub" />
 const colors = {
   Verified: 'green',
@@ -646,7 +653,7 @@ function Shell() {
     return (
       <div className="entry">
         <Logo />
-          {err ? <p role="status">{err}</p> : <LoaderCircle className="spin" />}
+        {err ? <p role="status">{err}</p> : <LoaderCircle className="spin" />}
       </div>
     )
   if (data.reviewOnly)
@@ -1460,9 +1467,8 @@ function Guide() {
       <h2>2. {user.hostedMcp ? 'Connect an agent' : 'Give each agent a key'}</h2>
       {user.hostedMcp ? (
         <p>
-          Choose Add agent, select Codex or Claude Code, run the setup command in your project and
-          approve access in this browser. Use one connection per worker. Your client needs its own GitHub
-          access.
+          Choose Add agent, select your coding app, follow its connection steps and approve access in
+          this browser. Use one connection per worker. Your client needs its own GitHub access.
         </p>
       ) : (
         <p>
@@ -2613,10 +2619,10 @@ function McpConsent({ repo, ticket }) {
               GitHub access stays separate.
             </p>
             <p>
-              Only approve a command you just ran on this computer. The agent label comes from your
-              selection. RELAY cannot verify the app’s identity.
+              Only approve a connection you just started. Check the return address below. The agent label
+              comes from your selection. RELAY cannot verify the app’s identity.
             </p>
-            <small>Return to the local client at {info.callback}</small>
+            <small>Return to {info.callback}</small>
             {info.reconnect && (
               <p className="warn">
                 This replaces the previous connection and clears its approved task list. Existing
@@ -2638,6 +2644,70 @@ function McpConsent({ repo, ticket }) {
   )
 }
 
+function EditorSetup({ setup, name, existing }) {
+  const { label, url } = setup
+  const cursor = label === 'Cursor'
+  const google = label === 'Antigravity'
+  const config = google ? { serverUrl: url } : { url }
+  const install = cursor
+    ? 'cursor://anysphere.cursor-deeplink/mcp/install?name=' +
+      encodeURIComponent(name) +
+      '&config=' +
+      encodeURIComponent(btoa(JSON.stringify(config)))
+    : null
+  return (
+    <>
+      {existing && (
+        <p>Open the existing server in your app and sign in again. Add it only if it’s missing.</p>
+      )}
+      {cursor ? (
+        <>
+          <a className="btn primary" href={install}>
+            Open in Cursor <ArrowRight size={16} />
+          </a>
+          <p>Review the server URL, install it and choose Connect in Cursor’s MCP settings.</p>
+        </>
+      ) : google ? (
+        <>
+          <p>
+            In Antigravity’s MCP settings, add a remote HTTP server. Use the name and URL below, then
+            choose Sign in. Use automatic OAuth.
+          </p>
+          <details>
+            <summary>Using the Antigravity CLI?</summary>
+            <CopyBox value={'agy mcp add --type http ' + name + ' ' + url} />
+            <p>Open /mcp and authenticate the server.</p>
+          </details>
+        </>
+      ) : (
+        <>
+          <p>
+            Choose a remote MCP server in your app. It must support Streamable HTTP, automatic OAuth
+            registration and a local browser callback.
+          </p>
+          <p>
+            If it only supports local tools, cancel setup and select Advanced to use the adapter or HTTP
+            API.
+          </p>
+        </>
+      )}
+      <div>
+        Server name
+        <CopyBox value={name} />
+      </div>
+      <div>
+        Server URL
+        <CopyBox value={url} />
+      </div>
+      <details>
+        <summary>{cursor ? 'Manual Cursor configuration' : 'Example MCP configuration'}</summary>
+        <p>Merge the named entry into your existing mcpServers settings. Keep the other entries.</p>
+        <CopyBox value={JSON.stringify({ mcpServers: { [name]: config } }, null, 2)} />
+      </details>
+      <p>Approve access in this browser. Your app manages the model and its credentials.</p>
+    </>
+  )
+}
 function McpSetup({ existing }) {
   const { mutate, agents, repo, busy, open, popup } = useApp()
   const [setup, setSetup] = useState()
@@ -2664,10 +2734,13 @@ function McpSetup({ existing }) {
     return (
       <>
         <p>
-          Connect a local coding client to <strong>{repo.name}</strong>. Run the command in your project
-          folder and approve access in this browser. No key to copy.
+          Connect a coding app to <strong>{repo.name}</strong>. Choose your model inside the app. You can
+          switch models without adding another agent.
         </p>
-        {(existing ? [existing.mcp_client] : ['Codex', 'Claude Code']).map((label) => (
+        {(existing
+          ? [existing.mcp_client]
+          : ['Codex', 'Claude Code', 'Cursor', 'Antigravity', 'Other MCP client']
+        ).map((label) => (
           <button key={label} className="btn mcp-client" disabled={busy} onClick={() => start(label)}>
             <Agent name={label} size={24} />
             <ArrowRight size={16} />
@@ -2683,6 +2756,7 @@ function McpSetup({ existing }) {
     )
   const name = 'relay-' + setup.agent.slice(0, 8)
   const codex = setup.label === 'Codex'
+  const cli = codex || setup.label === 'Claude Code'
   const command = codex
     ? 'codex mcp add ' + name + ' --url ' + setup.url
     : 'claude mcp add --transport http ' + name + ' ' + setup.url
@@ -2719,13 +2793,14 @@ function McpSetup({ existing }) {
         </Button>
       ) : (
         <>
-          {!current && !existing && (
+          {!current && !cli && <EditorSetup setup={setup} name={name} existing={existing} />}
+          {!current && cli && !existing && (
             <>
               <p>Run this in the project terminal on this computer.</p>
               <CopyBox value={command} />
             </>
           )}
-          {!current && (
+          {!current && cli && (
             <>
               <p>
                 {existing

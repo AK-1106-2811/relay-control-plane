@@ -123,7 +123,7 @@ When Relay processes a GitHub removal or suspension, it ends sessions containing
 
 ### 3. Connect workers
 
-The optional [hosted MCP pilot](OPERATIONS.md#hosted-mcp-pilot) gives Codex and Claude Code a guided command and browser approval flow. See [agent setup](AGENTS-GUIDE.md#guided-connection-for-codex-and-claude-code). The local adapter remains the default when the feature is off.
+The optional [hosted MCP pilot](OPERATIONS.md#hosted-mcp-pilot) guides Codex, Claude Code, Cursor, Antigravity and compatible MCP clients through setup. Select your model in the coding app. See [agent setup](AGENTS-GUIDE.md#guided-connection). The local adapter remains the default when the feature is off.
 
 Use **Agents → Add agent** once per independent worker. Supply the key through a secret manager. Follow [AGENTS-GUIDE.md](AGENTS-GUIDE.md) for the CLI, MCP and HTTP contract. Keep agents on isolated branches or separate worktrees. For a real pre-write stop, have the runner require a successful reservation and check status before editing. The API cannot prevent a program that ignores it from writing local files.
 

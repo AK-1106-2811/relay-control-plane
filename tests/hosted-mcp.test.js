@@ -66,13 +66,18 @@ async function fixture(t, enabled = true) {
         token_endpoint_auth_method: 'none',
         grant_types: ['authorization_code', 'refresh_token'],
         response_types: ['code'],
-        redirect_uris: [redirect],
+        redirect_uris: Array.isArray(redirect) ? redirect : [redirect],
       }),
     })
-  const redirect_uri = 'http://127.0.0.1:55555/callback'
-  const start = async (repo = '1', label = 'Codex', agent) => {
+  const start = async (
+    repo = '1',
+    label = 'Codex',
+    agent,
+    redirect_uri = 'http://127.0.0.1:55555/callback',
+    registration = redirect_uri,
+  ) => {
     const setup = await checked(await api('mcp/start', { label, agent }, 'one', repo))
-    const { client_id } = await checked(await register(redirect_uri))
+    const { client_id } = await checked(await register(registration))
     const code_verifier = token()
     const query = {
       resource,
@@ -96,6 +101,7 @@ async function fixture(t, enabled = true) {
       api('mcp/decision', { decision, ticket }, sid, project)
     const grant = async () => {
       const { redirect } = await checked(await decide('allow'))
+      assert.equal(redirect.split('?')[0], redirect_uri)
       const params = new URL(redirect).searchParams
       assert.equal(params.get('state'), query.state)
       const exchange = (extra = {}) =>
@@ -141,6 +147,50 @@ test('hosted MCP is opt-in', async (t) => {
   const { api, resource } = await fixture(t, false)
   assert.equal((await fetch(resource)).status, 404)
   assert.equal((await api('mcp/start', { label: 'Codex' })).status, 404)
+})
+test('Cursor, Antigravity and other MCP clients use only the return addresses allowed for their setup', async (t) => {
+  const { api, register, start, open, origin, resource } = await fixture(t)
+  const cursor = 'https://www.cursor.com/agents/mcp/oauth/callback'
+  const desktop = 'http://localhost:8787/callback'
+  const google = 'https://antigravity.google/oauth-callback'
+  const remote = 'https://antigravity.google.com/oauth/callback'
+  assert.equal(
+    (await checked(await fetch(origin + '/.well-known/oauth-protected-resource'))).resource,
+    resource,
+  )
+  for (const bad of [
+    google + '?extra=1',
+    cursor + '/',
+    google.replace('.google', '.google.example.org'),
+    'https://example.org/callback',
+  ]) {
+    assert.equal((await register([desktop, bad])).status, 400)
+  }
+  for (const [label, callback, registration] of [
+    ['Cursor', cursor, [cursor, desktop]],
+    ['Cursor', desktop, [cursor, desktop]],
+    ['Cursor', 'cursor://anysphere.cursor-mcp/oauth/callback'],
+    ['Antigravity', google],
+    ['Antigravity', remote],
+    ['Other MCP client', 'http://127.0.0.1:48321/oauth/callback'],
+  ]) {
+    const flow = await start('1', label, undefined, callback, registration)
+    const preview = await checked(await flow.decide('preview'))
+    assert.ok(preview.name.startsWith(label + ' '))
+    assert.equal(preview.callback, callback.startsWith('http:') ? new URL(callback).origin : callback)
+    const creds = await checked(await (await flow.grant())())
+    const { client, call } = await open(creds.access_token)
+    try {
+      assert.deepEqual(await call('status'), [])
+    } finally {
+      await client.close()
+    }
+    await checked(await api('mcp/start', { label: label === 'Antigravity' ? 'Cursor' : 'Antigravity' }))
+    assert.equal((await flow.authorize('one')).status, 403)
+  }
+  const other = await start('1', 'Other MCP client', undefined, desktop, [desktop, google])
+  assert.equal((await other.authorize('one', { redirect_uri: google })).status, 403)
+  assert.equal((await other.decide('deny')).status, 200)
 })
 test('OAuth consent is scoped to a session and project. Codes, access and refresh grants cannot be reused after replacement.', async (t) => {
   const { origin, resource, api, register, start, probe, post, db } = await fixture(t)

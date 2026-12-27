@@ -9,7 +9,15 @@ import { z } from 'zod'
 import { fail, hash, log, token } from './db.js'
 import { validateTasks } from './leases.js'
 
-const label = z.enum(['Codex', 'Claude Code'])
+const label = z.enum(['Codex', 'Claude Code', 'Cursor', 'Antigravity', 'Other MCP client'])
+// Only the documented vendor endpoints are allowed to leave this computer.
+// Do not trust a client-supplied name, domain suffix or arbitrary HTTPS URL.
+const vendor = new Map([
+  ['https://www.cursor.com/agents/mcp/oauth/callback', 'Cursor'],
+  ['cursor://anysphere.cursor-mcp/oauth/callback', 'Cursor'],
+  ['https://antigravity.google/oauth-callback', 'Antigravity'],
+  ['https://antigravity.google.com/oauth/callback', 'Antigravity'],
+])
 const ticket = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 const local = (address) => {
   const u = URL.parse(address)
@@ -37,7 +45,7 @@ export function installAuthorization(app, db, origin) {
     (!scopes || scopes.every((s) => ['relay', 'offline_access'].includes(s)))
 
   // One pending setup per dashboard session. The terminal command contains no
-  // capability. Only this session can review and approve a loopback callback.
+  // capability. Only this session can review and approve the return address.
   app.post('/api/repos/:repo/mcp/start', async (req, res) => {
     const data = z.object({ label, agent: z.uuid().optional() }).strict().parse(req.body)
     const result = await req.workspace(async (t) => {
@@ -108,7 +116,12 @@ export function installAuthorization(app, db, origin) {
       const target = new URL(redirectUri)
       const name = label + ' ' + agent.slice(0, 8)
       if (data.decision === 'preview')
-        return { name, repo: req.repo.name, callback: target.origin, reconnect: !!version }
+        return {
+          name,
+          repo: req.repo.name,
+          callback: vendor.has(redirectUri) ? redirectUri : target.origin,
+          reconnect: !!version,
+        }
       await t.all('delete from mcp_setups where sid=$1', [req.sessionId])
       target.searchParams.set('state', state)
       if (data.decision === 'deny') {
@@ -196,9 +209,9 @@ export function installAuthorization(app, db, origin) {
           info.token_endpoint_auth_method !== 'none' ||
           !info.redirect_uris.length ||
           info.redirect_uris.length > 5 ||
-          !info.redirect_uris.every(local)
+          !info.redirect_uris.every((uri) => local(uri) || vendor.has(uri))
         )
-          throw new InvalidClientMetadataError('Use a native public client with a local callback.')
+          throw new InvalidClientMetadataError('Use a public client with a supported return address.')
         await db.all(`insert into mcp_clients values($1,$2,clock_timestamp()+interval '1 hour')`, [
           info.client_id,
           JSON.stringify(info.redirect_uris),
@@ -215,19 +228,20 @@ export function installAuthorization(app, db, origin) {
       },
     },
     async authorize(client, p, res) {
+      const requiredLabel = vendor.get(p.redirectUri)
       if (
         !validRequest(p.resource, p.scopes) ||
-        !local(p.redirectUri) ||
-        !new URL(p.redirectUri).port ||
+        (!requiredLabel && !(local(p.redirectUri) && new URL(p.redirectUri).port)) ||
         !ticket.safeParse(p.codeChallenge).success ||
         !p.state ||
         p.state.length > 1024
       )
-        throw new InvalidRequestError('Expected a local client, state and S256 proof.')
+        throw new InvalidRequestError('Expected a supported return address, state and S256 proof.')
       const nonce = token()
       const row = await db.one(
         `update mcp_setups set request_hash=$2,request=$3
-       where sid=$1 and expires>clock_timestamp() returning repo`,
+       where sid=$1 and expires>clock_timestamp()
+       and (label=$4 or ($4::text is null and label<>'Antigravity')) returning repo`,
         [
           hash(res.req.cookies.sid || ''),
           hash(nonce),
@@ -237,6 +251,7 @@ export function installAuthorization(app, db, origin) {
             redirectUri: p.redirectUri,
             codeChallenge: p.codeChallenge,
           }),
+          requiredLabel ?? null,
         ],
       )
       if (!row)
@@ -244,7 +259,7 @@ export function installAuthorization(app, db, origin) {
           .status(403)
           .type('text')
           .send(
-            'Start from Agents in RELAY in this browser, then retry the client login. Check that your session is still active.',
+            'Select the matching app under Agents in RELAY in this browser, then retry login. Check that your session is still active.',
           )
       res.redirect(303, '/#mcp/' + encodeURIComponent(row.repo) + '/' + nonce)
     },
@@ -271,6 +286,15 @@ export function installAuthorization(app, db, origin) {
       ])
     },
   }
+  // Some clients start discovery at the origin instead of the resource path.
+  app.get('/.well-known/oauth-protected-resource', (_req, res) =>
+    res.json({
+      resource: audience,
+      authorization_servers: [new URL(origin).href],
+      scopes_supported: ['relay'],
+      resource_name: 'RELAY',
+    }),
+  )
   app.use(
     mcpAuthRouter({
       provider,
