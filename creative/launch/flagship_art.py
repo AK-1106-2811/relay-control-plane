@@ -1,7 +1,10 @@
 """Optical layers unique to the flagship. Shared scenes use their original artwork."""
+import sys
 from conductor_art import (init,rect,txt,save,typeplane,tick,white,dark,slate,mint,deep,
                            lemon,colors,panel,label,glyph,code,center,rule)
 amber = '#a34710'
+receipts = 'receipts' in sys.argv
+prefix = 'rc' if receipts else 'fs'
 for key,words,size,col in [
     ('hook','Who keeps them in sync?',91,mint), ('repo','One repo.',106,white),
     ('pass','Both pass alone.',96,white), ('combined','Test them together.',95,white),
@@ -73,12 +76,15 @@ for i,(name,c,file) in enumerate([('Codex',colors[1],'checkout.cjs'),('Claude Co
 # Compare two independently written changes before the person picks a lead.
 for j in range(3):
     panel(1424,628)
-    label(59,73,'10% discount',dark,52)
+    label(59,73,'Email receipt' if receipts else '10% discount',dark,52)
     label(938,73,'Competing changes',slate,42)
     rule(0,146,1424)
-    for i,(name,c,fn,change) in enumerate([
+    changes = [
+        ('Codex',colors[1],'checkout.ts','sendReceipt(order)'),
+        ('Claude Code',colors[0],'payments.ts','sendReceipt(order)')] if receipts else [
         ('Codex',colors[1],'checkout.cjs','n - n / 10'),
-        ('Claude Code',colors[0],'payment.cjs','n * 0.9')]):
+        ('Claude Code',colors[0],'payment.cjs','n * 0.9')]
+    for i,(name,c,fn,change) in enumerate(changes):
         x=46+684*i
         active=j>i
         rect(x,188,647,389,29,('#fff3e1' if i else '#e3faf1') if active else '#f2f5fb')
@@ -88,19 +94,22 @@ for j in range(3):
         code(x+42,396,change,dark,48)
         rect(x+36,462,575,87,19,(amber if i else deep) if active else dark)
         center(x+323,506,(['Lead change','Paused'][i] if active else ['Keep this fix','Pause this PR'][i]),white,40)
-    save('fsCompare'+str(j),True)
+    save(prefix+'Compare'+str(j),True)
 
 for i in range(3):
     panel(1352,553)
     label(54,73,'Pull request',dark,49)
-    code(875,73,'retry.test.ts',slate,37)
+    code(875,73,'receipt.test.ts' if receipts else 'retry.test.ts',slate,37)
     rule(0,145,1352)
     rect(48,184,1256,129,26,'#e0faee')
     tick(92,230,deep,2.08)
-    code(199,248,'expect(retries).toBe(3)',dark,55)
+    code(199,248,'expect(sent).toBe(1)' if receipts else 'expect(retries).toBe(3)',dark,55)
     label(52,399,['Updated by Codex','Reviewer approved','Reviewer approved'][i],deep if i else slate,37)
     label(52,472,['Review required','Rechecking…','RELAY check passed'][i],dark,44)
     if not i:
         rect(717,368,581,130,25,dark)
         center(1008,433,'Confirm and recheck',white,44)
-    save('fsGit'+str(i),True)
+    save(prefix+'Git'+str(i),True)
+
+if receipts:
+    import receipts_art

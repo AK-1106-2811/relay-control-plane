@@ -150,7 +150,7 @@ def checkout(t):
         solid(12,x,556,207*turn,.12,.28*sin(4*t)+pi*(1-turn),-.09,turn)
         plane('fscalc',x,859,1.13,turn)
 
-def compare(t):
+def compare(t,prefix='fs'):
     enter = E(35.19,35.93)
     swap = E(38.71,39.86)
     out = E(40.61,41.39)
@@ -159,20 +159,23 @@ def compare(t):
     text('review',35.54,38.08)
     text('choose',38.13,40.98)
     s = 1.035+.073*E(36.03,37.92)
-    plane('fsCompare'+str(int(t>=38.61)+int(t>=39.86)),x,y,s,enter,
+    plane(prefix+'Compare'+str(int(t>=38.61)+int(t>=39.86)),x,y,s,enter,
           -.038,-.26+.19*E(35.77,38.3)+.19*swap,.024*(1-swap))
     u = E(36.2,38.59)
     cursor(x+276-550*u+744*swap,y-61+287*u-191*sin(pi*swap),
            pulse(38.61)+pulse(39.86),enter*.81)
 
-def review(t):
+def review(t,prefix='ct'):
     a = E(40.62,41.39)
     out = E(43.62,44.43)
     x = 960-2110*out
     b = E(41.58,42.55)
     y = 593+1190*(1-a)
-    text('weak',41.08,44.01,151,x)
-    plane('ctdiff'+str(int(t>=42.33)),x,y,1.24+.065*b,a,-.04,-.212+.27*b)
+    if prefix=='rc':
+        title('rcweak',41.08,151,44.01,x-78)
+    else:
+        text('weak',41.08,44.01,151,x)
+    plane(prefix+'diff'+str(int(t>=42.33)),x,y,1.24+.065*b,a,-.04,-.212+.27*b)
     v = E(42.6,43.94)
     cursor(x-225+665*b+59*v,y-94+196*b+167*v,pulse(43.96),.83*a)
     solid(12,x+455,151,137*b,.1,.27*cos(4*t)+pi*(1-b),-.09,b)
@@ -182,20 +185,20 @@ def review(t):
         c.line('back',44.02,47.25,442,392-785*end,.9)
         c.line('who',44.14,47.29,551,392-785*end,.93)
         bot(0,xx+281,yy-316,248*out,.36+.14*cos(t*3),.11,.11,out)
-        plane('ctsend'+str(int(t>=46.23)),xx,yy,1.18,out,-.068,-.135,.014)
-        plane('ctnote',xx-73,yy+34,1.16,out,-.068,-.135,.014,crop=E(44.34,45.47))
+        plane(prefix+'send'+str(int(t>=46.23)),xx,yy,1.18,out,-.068,-.135,.014)
+        plane(prefix+'note',xx-32 if prefix=='rc' else xx-73,yy+34,1.16,out,-.068,-.135,.014,crop=E(44.34,45.47))
         cursor(xx+174,yy+317-126*E(45.37,46.2),pulse(46.23),
                .84*out*(1-E(46.23,46.5)))
         text('block',46.19,47.28,916,xx)
 
-def github(t):
+def github(t,prefix='fs'):
     a = E(46.94,47.62)
     out = E(50.33,51.18)
     x,y = 960-1810*(1-a),604+1162*out
     b = E(48.68,50.11)
     text('update',47.19,49.21)
     text('checked',49.28,50.95)
-    plane('fsGit'+str(int(t>=48.61)+int(t>=49.54)),x,y,1.15+.05*b,a,
+    plane(prefix+'Git'+str(int(t>=48.61)+int(t>=49.54)),x,y,1.15+.05*b,a,
           -.08+.1*b,-.14+.24*b)
     cursor(x+518-56*E(47.57,48.59),y+64+149*E(47.57,48.59),pulse(48.6),
            .84*a*(1-E(48.61,48.88)))

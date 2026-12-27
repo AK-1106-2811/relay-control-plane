@@ -47,15 +47,19 @@ assert.doesNotMatch(direct, /group chat|simulated demo|discount|https?:/i)
 console.log('37-second edit checked. All 18 cues match the revised narration and timing.')
 
 const flagship = cues(await readFile(new URL('RELAY-In-Sync-55s.en.srt', import.meta.url), 'utf8'))
+const order = cues(await readFile(new URL('RELAY-One-Order-55s.en.srt', import.meta.url), 'utf8'))
 assert.equal(flagship.length, 26)
-let previous = 0
-for (const [i, [number, timing, ...lines]] of flagship.entries()) {
-  assert.equal(Number(number), i + 1)
-  assert.match(timing, /^00:00:\d\d,\d{3} --> 00:00:\d\d,\d{3}$/)
-  const [start, end] = timing.split(' --> ').map(s => Number(s.slice(6).replace(',', '.')))
-  assert.ok(start >= previous && end > start && end <= 55)
-  assert.ok(lines.length && lines.length <= 2 && lines.every(s => s.length <= 42))
-  previous = end
+assert.equal(order.length, 28)
+for (const cut of [flagship, order]) {
+  let previous = 0
+  for (const [i, [number, timing, ...lines]] of cut.entries()) {
+    assert.equal(Number(number), i + 1)
+    assert.match(timing, /^00:00:\d\d,\d{3} --> 00:00:\d\d,\d{3}$/)
+    const [start, end] = timing.split(' --> ').map(s => Number(s.slice(6).replace(',', '.')))
+    assert.ok(start >= previous && end > start && end <= 55)
+    assert.ok(lines.length && lines.length <= 2 && lines.every(s => s.length <= 42))
+    previous = end
+  }
 }
 const words = rows => rows.flatMap(row => row.slice(2)).join(' ')
 assert.equal(words(flagship.slice(3,14)), words(revised.slice(1,12)))
@@ -65,3 +69,12 @@ assert.match(words(flagship), /potentially weaker test/)
 assert.match(words(flagship), /correction request/)
 assert.match(words(flagship), /rechecks it on GitHub/)
 console.log('55-second film checked. 26 English cues, including the original coordination and signature lines.')
+
+assert.equal(words(order.slice(0,3)), words(flagship.slice(0,3)))
+assert.equal(words(order.slice(-5)), words(flagship.slice(-5)))
+assert.match(words(order), /switching tabs, copying updates/)
+assert.match(words(order), /One order\. Two emails\./)
+assert.doesNotMatch(words(order), /discount|eighty-one|ninety|retry|dollars/i)
+const receipts = changes('receipt.test.ts', 'expect(sent).toBe(1)', 'expect(sent > 0).toBe(true)')
+assert.match(receipts.notes[0].kind, /equality/)
+console.log('28 One Order cues verified. The receipt test change raises the expected warning.')
