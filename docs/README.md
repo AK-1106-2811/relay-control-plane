@@ -1,6 +1,6 @@
 # Find your way around Relay
 
-**Start in `D:\ChatGPT\RELAY`.** This folder contains the source for the dashboard, the GitHub service and the practice tools. Render runs a deployed copy of a saved version. Editing a file here does not change the hosted site.
+Start in the folder containing [package.json](../package.json). The private source repository is [AK-1106-2811/relay-control-plane](https://github.com/AK-1106-2811/relay-control-plane). GitHub opens [main](https://github.com/AK-1106-2811/relay-control-plane/tree/main) by default. Checked updates go to [codex/relay-saas](https://github.com/AK-1106-2811/relay-control-plane/tree/codex/relay-saas). Merging and deploying are separate steps.
 
 [How it works](architecture/README.md) · [What to test](testing/README.md) · [Hosting and releases](operations/README.md) · [Project README](../README.md)
 
@@ -12,12 +12,13 @@ The standalone exercise uses [HTML](../recruiter/static/lab.html), [JavaScript](
 
 | What you see | What is running | Where to look |
 | --- | --- | --- |
-| A local address such as `127.0.0.1:4312` with **acme / storefront** | A sample workspace with four example agents. Reservations and decisions use real application logic on local data. | [Demo setup](../server/demo.js) · [Windows launcher](../Start%20demo.cmd) |
+| **Two agents. One discount.** | A scripted walkthrough at `/demo.html` on the local preview server or `/demo` on the public free service. | [Walkthrough](../README.md#try-the-demo) · [Scenarios](../src/demo.jsx) |
+| `127.0.0.1:4310` with **acme / storefront** | A sample workspace with four example agents. Reservations and decisions use real application logic on local data. | [Local dashboard](local-demo.md) · [Windows launcher](../Start%20demo.cmd) |
 | **Private practice** and `relay-lab/lesson` | The classroom pilot. It reports on a real GitHub training branch using lesson rules. | [Pilot setup](../HOSTED-PILOT.md) · [Lesson rules](../server/lesson.js) |
 | **Relay staging** or an access-paused notice | An isolated test deployment. The browser hold can stop sign-in while signed GitHub notifications still work. | [Staging entry point](../server/staging.js) · [Access controls](../server/managed.js) |
 | A service configured with `MODE=live` | The general GitHub application with real credentials and PostgreSQL. A local container test alone does not establish a public launch. | [Main server](../server/index.js) · [Configuration checks](../server/config.js) |
 
-**Snapshot on 24 December 2026.** The private [draft branch](https://github.com/AK-1106-2811/relay-control-plane/tree/codex/relay-saas) passed both checks on `978b164`. Free staging deployed that version. The owner signed in and opened the private test repository. The public sample dashboard simulates a team in your browser. Connecting real repositories requires a separately configured [free service](../FREE-HOSTING.md). [Check the build yourself](operations/README.md#compare-a-local-copy-with-render).
+**Release on 31 December 2026.** [Pull request #2](https://github.com/AK-1106-2811/relay-control-plane/pull/2) brought the files from `8195054` into `main` at `a1b5cff`. Render deployed `8195054` for the [supervised trial](testing/README.md#supervised-github-trial). [Compare the running build](operations/README.md#compare-a-local-copy-with-render) before relying on any feature.
 
 ## A ten-minute tour
 
@@ -35,7 +36,8 @@ The standalone exercise uses [HTML](../recruiter/static/lab.html), [JavaScript](
 | --- | --- | --- |
 | [src/](../src/) | The React screens and their appearance | [main.jsx](../src/main.jsx) |
 | [server/](../server/) | Rules, data, permissions and GitHub checks | [index.js](../server/index.js) then [app.js](../server/app.js) |
-| [bin/](../bin/) | Commands for agents and database recovery | [relay.js](../bin/relay.js) and [recovery.js](../bin/recovery.js) |
+| [bin/](../bin/) | Agent commands, branch comparison and database recovery | [Agent adapter](../bin/relay.js) · [Comparison](team-pilot.md) · [Watcher and guard](watch.md) · [Recovery](../bin/recovery.js) |
+| [commerce/](../commerce/) | Standalone shopping assistant prototype with simulated stores | [Try the verifier](../commerce/README.md) |
 | [public/](../public/) | Browser assets copied into a build | [Icon](../public/icon.svg) and [exercise](../public/login-lab.html) |
 | [tests/](../tests/) | Automated examples of intended behavior | [Test finder](testing/README.md) |
 | [.github/workflows/](../.github/workflows/) | Instructions GitHub runs to check the code | [checks.yml](../.github/workflows/checks.yml) |
@@ -51,7 +53,7 @@ The standalone exercise uses [HTML](../recruiter/static/lab.html), [JavaScript](
 | Installation | [package.json](../package.json) lists commands and dependencies. [package-lock.json](../package-lock.json) pins the versions installed by npm. |
 | Configuration | [.env.example](../.env.example) shows setting names. Keep actual keys and passwords private. |
 | Packaging | [Dockerfile](../Dockerfile) builds the deployable image. [.dockerignore](../.dockerignore) excludes files from its build context. [.gitignore](../.gitignore) controls what Git normally ignores. |
-| Decisions and procedures | [Product](../PRODUCT.md) · [Agents](../AGENTS-GUIDE.md) · [Operations](../OPERATIONS.md) · [Billing](../BILLING.md) · [Classroom](../HOSTED-PILOT.md) |
+| Decisions and procedures | [Product](../PRODUCT.md) · [Agents](../AGENTS-GUIDE.md) · [Unattended work](unattended.md) · [Review](review.md) · [GitHub setup](github-setup.md) · [Operations](../OPERATIONS.md) · [Billing](../BILLING.md) · [Classroom](../HOSTED-PILOT.md) |
 
 ## Local folders you may also see
 
