@@ -26,7 +26,7 @@ npm run build
 npm exec --offline -- vite preview --host 127.0.0.1
 ```
 
-Open [the interactive walkthrough](http://127.0.0.1:4173/demo.html) or add `/demo.html` to the local address printed by Vite. Choose **Keep cart discount** to restore the $90 total. Then try a file handoff and find the two agents about to email the same receipt. These scenarios use simulated agents. Stop the preview with Ctrl+C.
+Open [the interactive walkthrough] . Choose **Keep cart discount** to restore the $90 total. Then try a file handoff and find the two agents about to email the same receipt. These scenarios use simulated agents. Stop the preview with Ctrl+C.
 
 ### Reproduce the failure with real Git branches
 
