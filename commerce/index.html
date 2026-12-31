@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RELAY Commerce Assurance</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header><div class="bar">
+<div class="brand"><svg viewBox="0 0 32 32" width="31" height="31" aria-hidden="true">
+<rect x="0" y="0" width="32" height="32" rx="9" fill="#6845ea"/><path d="M8 10h15l-4-4m5 16H9l4 4M10 16h12" fill="none" stroke="#fff" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/></svg> RELAY <span>Commerce Assurance</span></div>
+<nav><button data-tab="check" aria-current="page">Verifier</button><button data-tab="history">Receipts <span id="count">0</span></button><button data-tab="results">Benchmark</button></nav>
+<small class="offline">Local simulation</small>
+</div></header>
+<main>
+<section id="check">
+<div class="heading"><div><h1>Promise checker</h1><p>Can one store fulfil everything the shopping assistant promised?</p></div>
+<div class="scenario"><label for="scenario">Scenario</label><select id="scenario"></select><button id="reset" title="Reset this example" aria-label="Reset this example">↺</button></div></div>
+<div class="columns">
+<div class="stack">
+<article>
+<div class="row"><h2>Assistant draft</h2><select aria-label="Example language" id="language"><option>English</option><option>Hindi</option><option>Hinglish</option></select></div>
+<div class="context"><div class="photo"><svg width="36" height="30" viewBox="0 0 40 34" aria-hidden="true"><path d="M3 11q5 2 10-4l9 9 12 4q4 1 3 6H4Q0 20 3 11Z" fill="#291f42"/><path d="M3 23h34M14 14l5-3m-2 6l5-3" stroke="#fff" stroke-width="2"/></svg></div><div><strong>Everyday sneakers</strong><small>One pair</small></div><label class="pin">PIN <input id="pin" aria-label="Destination PIN code" maxlength="6" inputmode="numeric"></label></div>
+<textarea id="draft" rows="3" maxlength="500" aria-label="Shopping assistant draft" spellcheck="false"></textarea>
+<details><summary>What can I type?</summary><p>Use five short phrases separated by commas. Include black or white sneakers and size, an exact rupee price, availability, delivery time and returns. Try editing the numbers or switching the example language. Extra terms or unclear wording go to review. Replies use English.</p></details>
+<button class="primary" id="run">Verify promise</button>
+</article>
+<article>
+<div class="row"><h2>Store records</h2><span class="tag">Simulated</span></div>
+<p class="hint">Edit either offer to challenge the draft. Both serve 560001.</p>
+<form id="stores"></form>
+<div class="row end"><small id="revision"></small><button class="link" id="sell">Sell last pair at Koramangala</button></div>
+</article></div>
+<div class="stack">
+<article id="verdict" aria-live="polite"></article>
+<article id="reply"></article>
+</div></div>
+</section>
+<section id="history" hidden><div class="heading"><div><h1>Promise receipts</h1><p>Last 50 checks in this tab. Closing or reloading clears them.</p></div><button class="secondary" id="clear">Clear history</button></div>
+<div class="columns receipts"><div id="list"></div><div class="stack"><article id="record"></article><article id="preview"></article></div></div>
+</section>
+<section id="results" hidden>
+<div class="heading"><div><h1>Benchmark</h1><p>Compare four ways to handle the same 500 simulated drafts.</p></div><button class="primary" id="bench">Run 500 cases</button></div>
+<article><h2>Drafts allowed through</h2><p class="hint">Each column counts original drafts accepted, before corrections. Only the valid row should pass.</p><div class="scroll" id="scores" aria-live="polite">Run the benchmark to see the breakdown.</div></article>
+<article class="method">
+<h2>How to read the results</h2>
+<p><strong>Unchecked</strong> passes every prepared draft. <strong>Separate checks</strong> accept a draft if each claim has a source somewhere at the start. <strong>One store</strong> requires one complete offer at the start. <strong>RELAY</strong> checks that requirement again just before display.</p>
+<p>The test varies prices, sizes, stock, delivery, returns and source availability. It includes 50 simulated sales between checks. The English, Hindi and Hinglish drafts use a limited set of templates. These results measure the rules on these examples. They do not estimate accuracy on real customer messages.</p>
+</article>
+</section>
+<footer>RELAY Commerce Assurance 0.1 <span>Local classifier · Simulated stores · No orders or reservations</span></footer>
+</main>
+<script type="module" src="./app.mjs"></script>
+</body></html>
