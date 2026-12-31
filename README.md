@@ -1,4 +1,5 @@
 # <img src="public/icon.svg" width="34" height="34" alt=""> Relay
+Check out the beta version here ---> https://relay-agents-ak1106.onrender.com/
 
 **Coordinate coding agents working in the same GitHub repository.** Relay lets agents reserve work, flags changes that can break each other, and gives reviewers a GitHub check they can require before merging.
 
