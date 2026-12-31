@@ -335,6 +335,35 @@ code {
   font-size: 13px;
   text-align: center;
 }
+.checkout .receipt {
+  padding: 22px 12px;
+  border: none;
+  font-weight: 520;
+}
+.checkout .receipt strong {
+  font-size: clamp(24px, 5vw, 36px);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.04em;
+}
+.checkout .pair {
+  border-top: 1px solid var(--line);
+  gap: 16px;
+  padding: 20px 24px;
+}
+.checkout code {
+  margin-left: auto;
+  color: var(--muted);
+}
+.adjustment {
+  margin-top: 12px;
+  font-size: 14px;
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+}
+.adjustment strong {
+  color: #191c31;
+}
 .receipt strong {
   display: block;
   font-size: 23px;
@@ -494,9 +523,56 @@ details p {
     flex: 1 0 auto;
     max-width: 100%;
   }
-  .receipt {
-    padding: 12px 10px;
+  .checkout .receipt {
+    padding: 14px 8px;
     font-size: 12px;
+    gap: 4px;
+  }
+  .checkout .stage-bar {
+    padding: 11px 14px;
+  }
+  .checkout .pair {
+    padding: 12px;
+    gap: 8px;
+  }
+  .checkout .worker {
+    padding: 8px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .checkout .worker-title {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    font-size: 13px;
+    gap: 0 8px;
+  }
+  .checkout .worker-title code {
+    grid-column: 2;
+    margin-left: 0;
+    font-size: 11px;
+  }
+  .checkout .avatar {
+    grid-row: span 2;
+  }
+  .checkout .adjustment {
+    flex-direction: column;
+    text-align: right;
+    margin-top: 0;
+    font-size: 12px;
+  }
+  .checkout .avatar {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+  }
+  .checkout .actions {
+    gap: 6px;
+  }
+  .checkout .actions button {
+    padding: 9px 7px;
+    font-size: 13px;
   }
   .stage-bar {
     flex-wrap: wrap;
@@ -859,6 +935,16 @@ details p {
   }
 }
 @media (max-width: 420px) {
+  main {
+    padding-top: 10px;
+  }
+  .context {
+    margin-top: 6px;
+  }
+  .checkout .actions button {
+    flex: 1 1 0;
+    padding-inline: 5px;
+  }
   nav {
     display: grid;
     grid-template-columns: 1fr 1fr;

@@ -1034,34 +1034,59 @@ body:has(dialog[open]) {
   color: #524e76;
   line-height: 1.5;
 }
-.try-actions > div:not(.between) {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
-  gap: 8px;
-  margin-top: 12px;
+.try-actions .between {
+  flex-wrap: wrap;
 }
-.try-actions button {
+.first-choices {
   display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
   gap: 8px;
-  padding: 12px 10px;
-  border-radius: 9px;
+  margin: 14px 0;
+}
+.first-choices button {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid #e1e5ef;
+  border-radius: 10px;
   text-align: left;
-  background: #f6f7fc;
-  color: #4635bc;
+  background: white;
+  color: #344063;
   font-size: 13px;
 }
-.try-actions small {
+.first-choices small {
   display: block;
   margin-top: 4px;
   line-height: 1.45;
   font-size: 12px;
   color: #445372;
 }
-.try-actions button:is(:hover, :focus-visible) {
-  background: #efedff;
+.first-choices button[aria-pressed='true'] {
+  background: #f5f3ff;
+  border-color: #9789ee;
+  color: #4635bc;
+}
+.first-choices button:hover,
+.first-choices button:focus-visible {
   outline: 2px solid #6754db;
+}
+.first-guide {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.first-guide p {
+  flex: 1 1 300px;
+  color: #445372;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.first-guide .btn {
+  white-space: normal;
 }
 .free-steps {
   margin: 0;

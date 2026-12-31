@@ -348,7 +348,7 @@ function Login({ user, error, publicFree = user?.publicFree, afterInstall = fals
           <>
             <p className="free-intro">
               {!user
-                ? 'See who is working on each issue, prevent repeat assignments and check changes before merging.'
+                ? 'Help AI agents share files, spot duplicate work and review changes together before you merge.'
                 : user.repos.length
                   ? 'Choose one repository you administer. Each has its own agents, file reservations and reviews.'
                   : user.installationState === 'suspended'
@@ -361,8 +361,10 @@ function Login({ user, error, publicFree = user?.publicFree, afterInstall = fals
               <a className="demo-invite" href="/demo">
                 <CirclePlay size={26} aria-hidden="true" />
                 <span>
-                  <strong>Try Relay</strong>
-                  <small>Interactive demo and benchmarks · No sign-in needed</small>
+                  <strong>Try Relay · Fix a double discount</strong>
+                  <small>
+                    Two agents turned $100 into $81. Can you get it back to $90? No sign-in needed.
+                  </small>
                 </span>
                 <ArrowRight size={18} aria-hidden="true" />
               </a>
@@ -845,51 +847,13 @@ function Shell() {
           </div>
           {page === 'Overview' ? (
             <>
-              {user.publicFree && (
-                <section className="panel try-actions" aria-label="Try these">
-                  <div className="between">
-                    <h2>Try these</h2>
-                    <a href="/demo" className="link">
-                      <CirclePlay size={16} aria-hidden="true" /> Try Relay
-                    </a>
-                  </div>
-                  <div>
-                    {[
-                      [Bot, 'Connect an agent', 'Set up each worker separately.', 'Agents'],
-                      [
-                        LockKeyhole,
-                        'Divide the work',
-                        'Reserve an issue or share a file by section.',
-                        'File leases',
-                      ],
-                      [
-                        GitPullRequest,
-                        'Review changes',
-                        'Check open proposals for competing edits.',
-                        'Pull requests',
-                      ],
-                      [
-                        Pause,
-                        'Pause new work',
-                        'Stop new reservations and renewals in Settings.',
-                        'Settings',
-                      ],
-                    ].map(([Icon, name, hint, dest]) => (
-                      <button type="button" key={dest} onClick={() => go(dest)}>
-                        <Icon size={17} aria-hidden="true" />
-                        <span>
-                          <strong>{name}</strong>
-                          <small>{hint}</small>
-                        </span>
-                        <ChevronRight size={15} aria-hidden="true" />
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              )}
-              {!user.demo &&
+              {user.publicFree ? (
+                <FirstSteps key={repo.id} />
+              ) : (
+                !user.demo &&
                 !user.practice &&
-                agents.filter((a) => canWork(a) && a.last_contact).length < 2 && <SetupProgress />}
+                agents.filter((a) => canWork(a) && a.last_contact).length < 2 && <SetupProgress />
+              )}
               <Metrics />
               <MapPanel />
               <Pulls summary />
@@ -1050,7 +1014,13 @@ function MapPanel({ expanded = false }) {
       {!n ? (
         <Empty>
           <span>No work in progress</span>
-          <Button onClick={() => go('Agents')}>Set up agents</Button>
+          {user.publicFree ? (
+            <a className="link" href="/demo#map">
+              Explore a sample agent map <ArrowRight size={14} />
+            </a>
+          ) : (
+            <Button onClick={() => go('Agents')}>Set up agents</Button>
+          )}
         </Empty>
       ) : (
         <div className="canvas" style={{ '--rows': n }}>
@@ -1263,6 +1233,132 @@ function Leases({ subset }) {
     </section>
   )
 }
+function FirstSteps() {
+  const { agents, leases, pulls, repo, go, popup } = useApp()
+  const active = agents.filter(canWork)
+  const contacts = active.filter((a) => a.last_contact).length
+  const pending = active.find((a) => !a.last_contact)
+  const [choice, choose] = useState(null)
+  const step = choice ?? (pulls.length ? 'review' : contacts >= 2 ? 'handoff' : 'connect')
+  const steps = [
+    [
+      'connect',
+      Bot,
+      'Connect two agents',
+      contacts < 2 ? contacts + ' of 2 checked in' : contacts + ' checked in',
+    ],
+    [
+      'handoff',
+      LockKeyhole,
+      'Hand off a file',
+      leases.length
+        ? leases.length + (leases.length === 1 ? ' active reservation' : ' active reservations')
+        : 'Try it without editing code',
+    ],
+    [
+      'review',
+      GitPullRequest,
+      'Spot duplicate fixes',
+      pulls.length
+        ? pulls.length + (pulls.length === 1 ? ' open pull request' : ' open pull requests')
+        : 'Compare changes before merging',
+    ],
+  ]
+  return (
+    <section className="panel try-actions" aria-labelledby="first-title">
+      <div className="between">
+        <h2 id="first-title">Try these first</h2>
+        <a href="/demo" className="link">
+          <CirclePlay size={16} aria-hidden="true" /> Try the demo
+        </a>
+      </div>
+      <div className="first-choices">
+        {steps.map(([id, Icon, name, hint]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={step === id}
+            aria-controls="first-guide"
+            onClick={() => choose(id)}
+          >
+            <Icon size={18} aria-hidden="true" />
+            <span>
+              <strong>{name}</strong>
+              <small>{hint}</small>
+            </span>
+          </button>
+        ))}
+      </div>
+      <div className="first-guide" id="first-guide">
+        {step === 'connect' && (
+          <>
+            <p>
+              {contacts >= 2
+                ? 'Your agents have contacted Relay. Try handing off a file to see them take turns.'
+                : 'Connect one agent at a time. Ask each to run relay_status and check Last contact under Agents.'}
+            </p>
+            {contacts < 2 && (
+              <Button
+                primary
+                onClick={() => (pending ? popup('Agent details', pending) : popup('Add agent'))}
+              >
+                {pending ? 'Finish setup' : contacts ? 'Add second agent' : 'Add first agent'}{' '}
+                <ArrowRight />
+              </Button>
+            )}
+            <Button onClick={() => go('Agents')}>View agents</Button>
+          </>
+        )}
+        {step === 'handoff' &&
+          (repo.paused || repo.managed_only ? (
+            <>
+              <p>
+                {repo.paused
+                  ? 'New reservations are paused for this repository.'
+                  : 'This repository requires approved runs for reservations.'}
+              </p>
+              <Button onClick={() => go(repo.paused ? 'Settings' : 'Runs')}>
+                {repo.paused ? 'View settings' : 'View runs'}
+              </Button>
+            </>
+          ) : (
+            <>
+              <p>
+                Use two open issues in a test repository. Ask one agent to reserve README.md without
+                editing it. Ask the other to wait for the same file on the second issue. Have the first
+                release it, check the handoff, then ask the second to release it.
+              </p>
+              <Button primary onClick={() => go('File leases')}>
+                See file reservations
+              </Button>
+              <a className="link" href="/demo#handoff">
+                Try a sample handoff <ArrowRight size={14} />
+              </a>
+            </>
+          ))}
+        {step === 'review' && (
+          <>
+            <p>
+              {pulls.length
+                ? 'Open Conflicts to compare flagged changes side by side. Choose which fix to keep, then review the revised pull request.'
+                : 'No open pull requests yet. See how two agents can each send a receipt for the same order, then choose where to keep the fix.'}
+            </p>
+            {pulls.length > 0 && (
+              <Button primary onClick={() => go('Conflicts')}>
+                Check conflicts
+              </Button>
+            )}
+            <a className={pulls.length ? 'link' : 'btn primary'} href="/demo#map">
+              Try the receipt example <ArrowRight size={14} />
+            </a>
+            <Button onClick={() => go('Pull requests')}>View pull requests</Button>
+          </>
+        )}
+      </div>
+    </section>
+  )
+}
+
 function SetupProgress() {
   const { agents, go, popup, repo } = useApp()
   const active = agents.filter(canWork)

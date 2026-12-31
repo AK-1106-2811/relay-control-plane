@@ -30,10 +30,10 @@ import '@fontsource-variable/jetbrains-mono'
 import './demo.css'
 
 const chapters = [
-  ['Agent map', GitMerge],
-  ['Reservations', LockKeyhole],
-  ['Combined changes', GitCompare],
-  ['Benchmarks', ChartNoAxesColumn],
+  ['Double discount', GitCompare, 'discount'],
+  ['File handoff', LockKeyhole, 'handoff'],
+  ['Agent map', GitMerge, 'map'],
+  ['Benchmarks', ChartNoAxesColumn, 'benchmarks'],
 ]
 
 function Worker({ name, task, state, tone, children }) {
@@ -91,8 +91,8 @@ const changes = [
     logo: codex,
     color: '#4987fa',
     number: 247,
-    branch: 'feat/token-rotation',
-    note: 'Both #247 and #244 rotate the same sign-in token. Keep rotation in #247 and have #244 reuse it.',
+    branch: 'feat/checkout-receipt',
+    note: 'Codex sends a receipt at checkout. Gemini sends another after payment. Order #1042 would get two emails.',
   },
   {
     name: 'Cursor',
@@ -108,7 +108,7 @@ const changes = [
     color: '#23b795',
     number: 245,
     branch: 'feat/order-email',
-    note: 'Add the order summary and delivery estimate to the confirmation email. Only email templates changed.',
+    note: 'Send a receipt after payment. The checkout change in #247 also sends one.',
   },
 ]
 const checks = { Verified: Check, Verifying: LoaderCircle, Blocked: TriangleAlert }
@@ -169,19 +169,19 @@ function AgentMap({ phase, set, next }) {
   const states = [
     'Verified',
     done ? 'Verified' : running ? 'Verifying' : 'Blocked',
-    done ? 'Verified' : 'Verifying',
     'Verified',
+    done ? 'Verified' : 'Verifying',
   ]
   const change = changes[selected]
   const title = done
     ? 'All four changes verified'
     : running
-      ? 'Verifying Codex and Cursor'
-      : 'Codex is blocked by an overlap'
+      ? 'Rechecking Codex and Gemini'
+      : 'One order would get two receipts'
   const note = done
-    ? 'Only #247 rotates the token. Cursor’s image loader also passed. The team can now review all four changes.'
+    ? 'Only Gemini sends a receipt after payment. The updated test now requires exactly one email for order #1042.'
     : running
-      ? 'Checking the shared sign-in fix and finishing the image loader review.'
+      ? 'Checking that checkout no longer sends a copy and payment sends exactly one receipt.'
       : changes[1].note
   function update(value) {
     select(null)
@@ -191,7 +191,11 @@ function AgentMap({ phase, set, next }) {
     <>
       <div className="headline">
         <h1>Four agents, one repository</h1>
-        <p>Select an agent, branch or check to inspect its proposed change.</p>
+        <p>
+          {done
+            ? 'One receipt per order. Your team decides what to merge.'
+            : 'Two agents plan to email the same customer. Select a change to see why.'}
+        </p>
       </div>
       <div className="stage map-stage">
         <div className="map-heading">
@@ -249,7 +253,7 @@ function AgentMap({ phase, set, next }) {
             change
               ? change.branch +
                 ' — ' +
-                ((selected === 1 || selected === 2) && (done || running) ? note : change.note)
+                ((selected === 1 || selected === 3) && (done || running) ? note : change.note)
               : note
           }
           warning={change ? states[selected] === 'Blocked' : !done}
@@ -257,7 +261,7 @@ function AgentMap({ phase, set, next }) {
         >
           {done ? (
             <>
-              <Next onClick={next}>Try reservations</Next>
+              <Next onClick={next}>View benchmarks</Next>
               <button onClick={() => update('blocked')}>
                 <RotateCcw size={16} />
                 Replay map
@@ -271,7 +275,7 @@ function AgentMap({ phase, set, next }) {
           ) : change && selected !== 1 ? (
             <Next onClick={() => select(1)}>Review Codex overlap</Next>
           ) : (
-            <Next onClick={() => update('checking')}>Use one rotation path</Next>
+            <Next onClick={() => update('checking')}>Keep the payment receipt</Next>
           )}
         </Decision>
       </div>
@@ -357,7 +361,7 @@ function Reservation({ step, set, next }) {
           {step === 'queued' && <Next onClick={() => set('handoff')}>Release Blue’s file</Next>}
           {(shared || done) && (
             <>
-              <Next onClick={next}>Test a discount</Next>
+              <Next onClick={next}>Explore the agent map</Next>
               <button onClick={() => set('blocked')}>Try the other choice</button>
             </>
           )}
@@ -371,77 +375,67 @@ function Reservation({ step, set, next }) {
 }
 
 function Discount({ step, set, next }) {
-  const tested = step !== 'ready',
-    fixed = step === 'cart' || step === 'payment'
-  const discount = (amount) => amount * 0.9
-  const subtotal = step === 'payment' ? 100 : discount(100)
-  const total = step === 'cart' ? subtotal : discount(subtotal)
+  const fixed = step !== 'both'
+  const subtotal = step === 'payment' ? 100 : 90
+  const total = step === 'cart' ? subtotal : subtotal * 0.9
   return (
     <>
       <div className="headline">
-        <h1>One discount, applied twice?</h1>
-        <p>A $100 order should cost $90 after a 10% discount. Each change passes on its own.</p>
+        <h1>Two agents. One discount.</h1>
+        <p>Each change passes on its own. Together, they take 10% off twice.</p>
       </div>
-      <div className="stage">
+      <div className="stage checkout">
         <div className="stage-bar">
-          <GitBranch size={17} /> Checkout test <span>Sample project</span>
+          <GitBranch size={17} /> Order #1042 <span>One 10% discount</span>
+        </div>
+        <div className="receipt" role="group" aria-label="Order total">
+          <div>
+            Order<strong>$100</strong>
+          </div>
+          <ArrowRight size={18} />
+          <div>
+            After cart<strong>${subtotal}</strong>
+          </div>
+          <ArrowRight size={18} />
+          <div>
+            After payment<strong className={fixed ? 'ok' : 'warn'}>${total}</strong>
+          </div>
         </div>
         <div className="pair">
           {['cart', 'payment'].map((file, i) => {
             const removed = fixed && step !== file
             return (
-              <Worker
-                key={file}
-                name={i ? 'Gold' : 'Blue'}
-                task={file + '.js'}
-                state={removed ? 'Removed' : fixed ? 'Kept' : 'Passes alone'}
-                tone={removed ? 'idle' : 'good'}
-              >
-                {removed ? 'No discount' : 'price × 0.90'}
-              </Worker>
+              <div className="worker" key={file}>
+                <div className="worker-title">
+                  <span className={i ? 'avatar Gold' : 'avatar Blue'}>
+                    <Bot size={19} />
+                  </span>
+                  <strong>{i ? 'Gold' : 'Blue'}</strong>
+                  <code>{file}.js</code>
+                </div>
+                <div className="adjustment">
+                  {removed ? 'Discount removed' : '10% off'}
+                  <strong>{removed ? '$0' : '−$' + (i ? subtotal - total : 100 - subtotal)}</strong>
+                </div>
+              </div>
             )
           })}
         </div>
-        <div className="receipt">
-          <div>
-            Cart total<strong>{tested ? '$' + subtotal : '—'}</strong>
-          </div>
-          <ArrowRight size={19} />
-          <div>
-            Final charge
-            <strong className={!tested ? '' : fixed ? 'ok' : 'warn'}>
-              {tested ? '$' + total : '—'}
-            </strong>
-          </div>
-          <div>
-            Expected<strong>$90</strong>
-          </div>
-        </div>
         <Decision
-          title={
-            !tested
-              ? 'Relay flagged a repeated calculation'
-              : fixed
-                ? 'Retest passed · $90 charged'
-                : 'Combined test failed · $9 short'
-          }
+          title={fixed ? 'Retest passed · $90 charged' : 'Relay flagged a second discount'}
           warning={!fixed}
           note={
-            !tested
-              ? 'Git can merge both files. Run the sample test to see whether the warning matters.'
-              : fixed
-                ? 'Only ' +
-                  step +
-                  '.js applies the discount. Review the corrected change before merging.'
-                : 'The second discount takes another 10% off $90. Choose where to keep the discount and rerun the test.'
+            fixed
+              ? 'Only ' +
+                step +
+                '.js applies the discount. You can now review the corrected change before merging.'
+              : 'Expected $90. Payment took another $9 off. Keep one discount to retest.'
           }
         >
-          {!tested ? (
-            <Next onClick={() => set('test')}>Run combined test</Next>
-          ) : fixed ? (
+          {fixed ? (
             <>
-              <Next onClick={next}>View benchmarks</Next>
-              <button onClick={() => set('test')}>Try another fix</button>
+              <Next onClick={next}>Try a file handoff</Next>
+              <button onClick={() => set('both')}>Try another fix</button>
             </>
           ) : (
             <>
@@ -454,8 +448,8 @@ function Discount({ step, set, next }) {
         </Decision>
       </div>
       <p className="caption">
-        This replays a test with sample values. For your own branches, run Relay’s comparison tool
-        locally with your tests.
+        This sample replays a combined test. To test your own branches together, run Relay’s comparison
+        tool locally.
       </p>
     </>
   )
@@ -493,7 +487,7 @@ function Benchmarks({ replay }) {
   return (
     <>
       <div className="headline">
-        <h1>What did Relay save?</h1>
+        <h1>How did Relay compare?</h1>
         <p>
           34 real Codex sessions across two rounds on one test repository. Each round ran four scenarios
           with and without Relay.
@@ -564,8 +558,24 @@ function Benchmarks({ replay }) {
   )
 }
 
+function currentChapter() {
+  return Math.max(
+    0,
+    chapters.findIndex(([, , id]) => id === location.hash.slice(1)),
+  )
+}
+
 function Demo() {
-  const [chapter, go] = useState(0)
+  const [chapter, setChapter] = useState(currentChapter)
+  function go(index) {
+    location.hash = chapters[index][2]
+    setChapter(index)
+  }
+  useEffect(() => {
+    const sync = () => setChapter(currentChapter())
+    window.addEventListener('hashchange', sync)
+    return () => window.removeEventListener('hashchange', sync)
+  }, [])
   const [phase, setPhase] = useState('blocked')
   useEffect(() => {
     if (phase !== 'checking') return
@@ -574,7 +584,7 @@ function Demo() {
   }, [phase])
   const [replay, restart] = useState(0)
   const [reservation, reserve] = useState('ready')
-  const [discount, calculate] = useState('ready')
+  const [discount, calculate] = useState('both')
   useEffect(() => {
     window.scrollTo(0, 0)
   }, [chapter])
@@ -583,7 +593,7 @@ function Demo() {
     setPhase('blocked')
     restart((n) => n + 1)
     reserve('ready')
-    calculate('ready')
+    calculate('both')
     go(0)
   }
   return (
@@ -602,7 +612,7 @@ function Demo() {
           </a>
         </div>
       </header>
-      <main className={chapter === 0 ? 'map-page' : ''}>
+      <main className={chapter === 2 ? 'map-page' : ''}>
         <nav aria-label="Demo sections">
           {chapters.map(([name, Icon], i) => (
             <button key={name} aria-pressed={i === chapter} onClick={() => go(i)}>
@@ -623,9 +633,9 @@ function Demo() {
             </button>
           )}
         </div>
-        {chapter === 0 && <AgentMap key={replay} phase={phase} set={setPhase} next={() => go(1)} />}
+        {chapter === 0 && <Discount step={discount} set={calculate} next={() => go(1)} />}
         {chapter === 1 && <Reservation step={reservation} set={reserve} next={() => go(2)} />}
-        {chapter === 2 && <Discount step={discount} set={calculate} next={() => go(3)} />}
+        {chapter === 2 && <AgentMap key={replay} phase={phase} set={setPhase} next={() => go(3)} />}
         {chapter === 3 && <Benchmarks replay={reset} />}
         {chapter !== 3 && (
           <a className="start" href="/">

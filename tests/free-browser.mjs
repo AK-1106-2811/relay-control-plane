@@ -127,19 +127,47 @@ try {
   }
   page.on('request', watchDemo)
   await demoLink.click()
-  await see('Four agents, one repository')
+  await see('Two agents. One discount.')
   const click = (name) => page.getByRole('button', { name, exact: true }).click()
   const demoShot = async (name, width) => {
     await page.evaluate(() => document.fonts.ready)
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name)
     await page.screenshot({ path: dir + '/demo-' + name + '-' + width + '.png', fullPage: true })
   }
-  for (const width of [320, 768, 1280]) {
+  for (const width of [320, 390, 768, 1280]) {
     await page.setViewportSize({ width, height: 820 })
     await page.emulateMedia({ reducedMotion: width === 768 ? 'reduce' : 'no-preference' })
     await page.reload()
     await see('Simulated agents · No GitHub access')
-    await see('Codex is blocked by an overlap')
+    await see('Two agents. One discount.')
+    const totals = page.locator('.receipt strong')
+    assert.deepEqual(await totals.allTextContents(), ['$100', '$90', '$81'])
+    await demoShot('discount', width)
+    const firstFix = await page.getByRole('button', { name: 'Keep cart discount' }).boundingBox()
+    assert.ok(firstFix && firstFix.y + firstFix.height <= 820, 'First fix visible at ' + width)
+    await click('Keep cart discount')
+    await see('Retest passed · $90 charged')
+    assert.deepEqual(await totals.allTextContents(), ['$100', '$90', '$90'])
+    await click('Try another fix')
+    await click('Keep payment discount')
+    assert.deepEqual(await totals.allTextContents(), ['$100', '$100', '$90'])
+    await see('Retest passed · $90 charged')
+    await demoShot('discount-fixed', width)
+    await click('Try a file handoff')
+    await see('Two agents, one file')
+    await click('Reserve for Gold')
+    await see('Reservation blocked')
+    await demoShot('conflict', width)
+    await click('Queue Gold')
+    await see('Gold is waiting')
+    await click('Release Blue’s file')
+    await see('Gold took over automatically')
+    await click('Try the other choice')
+    await click('Split by function')
+    await see('Both agents can work')
+    await see('checkout.js → shipping()')
+    await click('Explore the agent map')
+    await see('One order would get two receipts')
     assert.equal(await page.locator('.map-agent').count(), 4)
     assert.ok(
       await page
@@ -163,9 +191,9 @@ try {
     await click('Claude Code')
     await see('Claude Code · #248 · Verified')
     await click('#245 feat/order-email')
-    await see('Gemini · #245 · Verified')
-    await click('Cursor · Verifying')
-    await see('Cursor · #246 · Verifying')
+    await see('Gemini · #245 · Verifying')
+    await click('Cursor · Verified')
+    await see('Cursor · #246 · Verified')
     await click('Review Codex overlap')
     await see('Codex · #247 · Blocked')
     await click('Expand map')
@@ -173,8 +201,8 @@ try {
     await click('Shrink map')
     await click('main')
     await see('2 of 4 checks passed')
-    await click('Use one rotation path')
-    await see('Verifying Codex and Cursor')
+    await click('Keep the payment receipt')
+    await see('Rechecking Codex and Gemini')
     assert.equal(await page.locator('.map-check.Verifying').count(), 2)
     await see('All four changes verified')
     assert.equal(await page.locator('.map-check.Verified').count(), 4)
@@ -184,35 +212,14 @@ try {
       .evaluate((map) => Promise.all(map.getAnimations({ subtree: true }).map((a) => a.finished)))
     await demoShot('map-verified', width)
     await click('Replay map')
-    await see('Codex is blocked by an overlap')
-    await click('Use one rotation path')
+    await see('One order would get two receipts')
+    await click('Keep the payment receipt')
     await click('Restart')
-    await see('Codex is blocked by an overlap')
-    await click('Use one rotation path')
-    await see('All four changes verified')
-    await click('Try reservations')
-    await see('Two agents, one file')
-    await click('Reserve for Gold')
-    await see('Reservation blocked')
-    await demoShot('conflict', width)
-    await click('Queue Gold')
-    await see('Gold is waiting')
-    await click('Release Blue’s file')
-    await see('Gold took over automatically')
-    await click('Try the other choice')
-    await click('Split by function')
-    await see('Both agents can work')
-    await see('checkout.js → shipping()')
-    await click('Test a discount')
-    await click('Run combined test')
     await see('$81')
-    await demoShot('discount', width)
-    await click('Keep cart discount')
-    await see('Retest passed · $90 charged')
-    await click('Try another fix')
-    await click('Keep payment discount')
-    await see('$100')
-    await see('Retest passed · $90 charged')
+    await click('Agent map')
+    await see('One order would get two receipts')
+    await click('Keep the payment receipt')
+    await see('All four changes verified')
     await click('View benchmarks')
     await see('Measured results')
     await see('7.2% fewer tokens with Relay')
@@ -224,13 +231,14 @@ try {
     await click('First run')
     await see('34.12 s')
     await click('Replay demo')
-    await see('Codex is blocked by an overlap')
-    await click('Reservations')
+    await see('$81')
+    await click('File handoff')
     await see('Blue has the file')
-    await click('Combined changes')
-    await see('Run combined test')
+    await page.goBack()
+    await see('$81')
+    await click('Agent map')
     await click('Restart')
-    await see('Codex is blocked by an overlap')
+    await see('$81')
   }
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   assert.deepEqual(demoRequests, [])
@@ -239,7 +247,7 @@ try {
   await see('Coordinate your coding agents')
   assert.deepEqual(await db.all('select id from repos'), [])
   console.log(
-    'Standalone demo passed at 320, 768 and 1280 px, including Agent Map checks, replay, both reservations and benchmark comparisons.',
+    'Demo passed at 320, 390, 768 and 1280 px, including both fixes, handoffs, receipt checks, replay and benchmarks.',
   )
   assert.equal((await page.request.get(origin + '/api/compare')).status(), 401)
   const profile = { login: 'sam', userId: '1', repos: [], installationState: 'missing' }
@@ -279,30 +287,55 @@ try {
   await page.getByRole('button', { name: 'Connect repository' }).click()
   await page.getByRole('heading', { name: 'Overview' }).waitFor()
   assert.deepEqual(await db.all('select id,verifier from repos'), [{ id: '7', verifier: 'core' }])
-  const shortcuts = page.getByRole('region', { name: 'Try these' })
+  const shortcuts = page.getByRole('region', { name: 'Try these first' })
   await shortcuts.waitFor()
+  await see('0 of 2 checked in')
   await shot('overview')
+  assert.equal(
+    await page.getByRole('link', { name: 'Explore a sample agent map' }).getAttribute('href'),
+    '/demo#map',
+  )
+  await click('Add first agent')
+  await page.getByRole('dialog').getByText('Codex', { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
   const beforeDemo = await page.evaluate(() => localStorage.repo)
-  await shortcuts.getByRole('link', { name: 'Try Relay' }).click()
-  await see('Four agents, one repository')
-  page.on('request', watchDemo)
-  assert.equal(await page.getByText('sample-team/shopping-cart').count(), 0)
-  await click('Benchmarks')
-  assert.deepEqual(demoRequests, [])
-  page.off('request', watchDemo)
-  await page.getByRole('link', { name: 'Get started with Relay' }).click()
-  await shortcuts.waitFor()
-  assert.equal(await page.evaluate(() => localStorage.repo), beforeDemo)
-  for (const [action, heading] of [
-    [/Connect an agent/, 'Agents'],
-    [/Divide the work/, 'File leases'],
-    [/Review changes/, 'Pull requests'],
-    [/Pause new work/, 'Settings'],
+  for (const [action, label, path, heading] of [
+    [null, 'Try the demo', '/demo', 'Two agents. One discount.'],
+    [/Hand off a file/, 'Try a sample handoff', '/demo#handoff', 'Two agents, one file'],
+    [/Spot duplicate fixes/, 'Try the receipt example', '/demo#map', 'Four agents, one repository'],
+  ]) {
+    if (action) {
+      await shortcuts.getByRole('button', { name: action }).click()
+      for (const width of [320, 1280]) {
+        await page.setViewportSize({ width, height: 820 })
+        assert.ok(await shortcuts.evaluate((el) => el.scrollWidth <= el.clientWidth))
+        await shortcuts.screenshot({ path: dir + '/guide-' + path.split('#')[1] + '-' + width + '.png' })
+      }
+    }
+    const link = shortcuts.getByRole('link', { name: label })
+    assert.equal(await link.getAttribute('href'), path)
+    await link.click()
+    await see(heading)
+    page.on('request', watchDemo)
+    assert.equal(await page.getByText('sample-team/shopping-cart').count(), 0)
+    await click('Benchmarks')
+    assert.deepEqual(demoRequests, [])
+    page.off('request', watchDemo)
+    await page.getByRole('link', { name: 'Get started with Relay' }).click()
+    await shortcuts.waitFor()
+    assert.equal(await page.evaluate(() => localStorage.repo), beforeDemo)
+  }
+  for (const [action, label, heading] of [
+    [/Connect two agents/, 'View agents', 'Agents'],
+    [/Hand off a file/, 'See file reservations', 'File leases'],
+    [/Spot duplicate fixes/, 'View pull requests', 'Pull requests'],
   ]) {
     await shortcuts.getByRole('button', { name: action }).click()
+    await shortcuts.getByRole('button', { name: label }).click()
     await page.getByRole('heading', { name: heading, exact: true, level: 1 }).waitFor()
-    if (heading !== 'Settings') await page.getByRole('button', { name: 'Overview', exact: true }).click()
+    await click('Overview')
   }
+  await click('Settings')
   await see('Free local checks')
   assert.equal(await page.getByText('AI usage and limits').count(), 0)
   await page.goto(origin + '/?setup=github')
