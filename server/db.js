@@ -23,7 +23,13 @@ export async function connect(url, dir) {
   const schema = await readFile(new URL('./schema.sql', import.meta.url), 'utf8')
   if (pool) {
     pool.on('error', (e) => console.error('Postgres connection error', e.code))
-    await pool.query(schema)
+    // Concurrent cold starts must never interleave schema initialization.
+    try {
+      await pool.query('select pg_advisory_xact_lock(727650231);\n' + schema)
+    } catch (error) {
+      await pool.end()
+      throw error
+    }
   } else await client.exec(schema)
   return {
     ...wrap(client),
@@ -56,7 +62,9 @@ export async function enqueue(db, id, target = 'sync', payload = {}) {
   await db.all(`update repos set version=version+1 where id=$1`, [id])
   await db.all(
     `insert into jobs(repo,target,payload,due) values($1,$2,$3,now()+interval '1 second')
- on conflict(repo,target) do update set payload=excluded.payload,revision=jobs.revision+1,
+ on conflict(repo,target) do update set payload=case
+   when jobs.target='sync' and jobs.payload @> '{"force":true}' then excluded.payload || '{"force":true}'::jsonb
+   else excluded.payload end,revision=jobs.revision+1,
  due=least(jobs.due,excluded.due),attempts=0,error=null`,
     [id, target, JSON.stringify(payload)],
   )

@@ -1,0 +1,75 @@
+1
+00:00:00,050 --> 00:00:03,040
+I’ve got four AI coding agents
+in one repo.
+
+2
+00:00:03,150 --> 00:00:05,840
+With RELAY, agents share their plans
+
+3
+00:00:05,840 --> 00:00:07,200
+before they touch the code.
+
+4
+00:00:07,420 --> 00:00:09,830
+Say one wants to remove a field.
+
+5
+00:00:09,880 --> 00:00:11,310
+Another still needs it.
+
+6
+00:00:11,450 --> 00:00:13,160
+RELAY flags the conflict,
+
+7
+00:00:13,190 --> 00:00:14,820
+even across different files.
+
+8
+00:00:15,020 --> 00:00:17,870
+Two agents can reserve
+different functions
+
+9
+00:00:17,870 --> 00:00:19,130
+in the same file.
+
+10
+00:00:19,240 --> 00:00:20,770
+Need the same code?
+
+11
+00:00:20,890 --> 00:00:23,280
+RELAY hands it off when it’s free.
+
+12
+00:00:23,400 --> 00:00:26,620
+Or an agent can pick up
+the next available issue.
+
+13
+00:00:26,850 --> 00:00:28,040
+Before we merge,
+
+14
+00:00:28,050 --> 00:00:30,020
+I can see which tests got weaker,
+
+15
+00:00:30,140 --> 00:00:32,610
+and send the fix straight back
+to the agent.
+
+16
+00:00:32,910 --> 00:00:33,550
+RELAY.
+
+17
+00:00:33,600 --> 00:00:34,990
+Run more agents.
+
+18
+00:00:35,050 --> 00:00:36,930
+Stay in control.

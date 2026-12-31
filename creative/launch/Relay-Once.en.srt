@@ -1,0 +1,52 @@
+1
+00:00:00,190 --> 00:00:01,480
+Two coding agents.
+
+2
+00:00:01,620 --> 00:00:02,990
+Two different files.
+
+3
+00:00:03,200 --> 00:00:04,680
+The exact same fix.
+
+4
+00:00:05,040 --> 00:00:06,640
+Git sees a clean merge.
+
+5
+00:00:07,020 --> 00:00:09,500
+Relay spots the duplicate
+across pull requests.
+
+6
+00:00:09,740 --> 00:00:11,530
+You choose which agent keeps going.
+
+7
+00:00:11,800 --> 00:00:13,080
+Pause the other.
+
+8
+00:00:13,360 --> 00:00:14,680
+Link the files.
+
+9
+00:00:15,000 --> 00:00:17,950
+Next time, the second agent waits its turn,
+
+10
+00:00:18,150 --> 00:00:20,400
+before it writes a single line of code.
+
+11
+00:00:21,060 --> 00:00:21,920
+Relay.
+
+12
+00:00:22,040 --> 00:00:23,260
+Run more agents.
+
+13
+00:00:23,300 --> 00:00:24,620
+Do the work once.

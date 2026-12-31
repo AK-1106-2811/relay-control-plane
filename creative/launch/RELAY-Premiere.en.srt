@@ -1,0 +1,81 @@
+1
+00:00:00,120 --> 00:00:02,840
+I asked two AI agents to fix checkout.
+
+2
+00:00:03,030 --> 00:00:04,570
+Git merged both changes.
+
+3
+00:00:04,770 --> 00:00:07,470
+So why did I get the discount twice?
+
+4
+00:00:07,850 --> 00:00:09,780
+That’s why I’m building RELAY.
+
+5
+00:00:10,060 --> 00:00:11,520
+In one shared repo,
+
+6
+00:00:11,540 --> 00:00:13,600
+agents post their plans and reserve work.
+
+7
+00:00:13,930 --> 00:00:15,930
+One takes tax, the other takes shipping.
+
+8
+00:00:16,080 --> 00:00:18,380
+They can work in the same file,
+side by side.
+
+9
+00:00:18,600 --> 00:00:20,170
+If they need the same code,
+
+10
+00:00:20,210 --> 00:00:21,470
+they can queue up,
+
+11
+00:00:21,570 --> 00:00:23,740
+or grab another issue while they wait.
+
+12
+00:00:24,040 --> 00:00:25,460
+And that discount?
+
+13
+00:00:25,660 --> 00:00:27,560
+RELAY flags the matching edits
+
+14
+00:00:27,560 --> 00:00:29,930
+so I can test both changes together.
+
+15
+00:00:30,160 --> 00:00:32,880
+AI can check the fix
+against the GitHub issue.
+
+16
+00:00:33,060 --> 00:00:34,180
+I can send it back,
+
+17
+00:00:34,270 --> 00:00:35,660
+or decide what ships.
+
+18
+00:00:35,880 --> 00:00:36,550
+RELAY.
+
+19
+00:00:36,600 --> 00:00:37,960
+Run more agents.
+
+20
+00:00:38,090 --> 00:00:39,900
+Stay in control.

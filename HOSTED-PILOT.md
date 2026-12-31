@@ -1,6 +1,6 @@
 # Relay on Render and Neon
 
-Use this deployment for the curated Git classroom. The ordinary production server in `server/index.js` is separate and requires a model endpoint. The classroom deliberately avoids hosted model billing and third-party model traffic.
+Use this deployment for the curated Git classroom. The ordinary server in `server/index.js` is separate and supports local review or an optional model endpoint. The classroom deliberately avoids hosted model billing and third-party model traffic.
 
 ## Deployment profile
 

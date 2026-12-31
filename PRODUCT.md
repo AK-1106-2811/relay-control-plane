@@ -2,7 +2,18 @@
 
 ## Who would use this first?
 
-Start with a maintainer who runs two or more coding agents in one GitHub repository, can install an App, and controls the runners. A useful first customer has already spent time reconciling competing fixes. Someone who uses a single assistant and reviews every diff is less likely to need the coordination overhead.
+Start with a maintainer running two or more coding sessions in one tested repository. One developer using the same tool twice qualifies. Look for teams who can point to a recent broken combination or repeated review costs. Start with the [local trial](docs/team-pilot.md) on branches they already have. Keep the GitHub App, reservations and managed assignments optional for this first experiment.
+
+The immediate question is whether Relay can identify the pair that needs attention earlier and reduce repeated review work without hiding failures. Pause expansion of managed execution until a team measures that benefit. The local comparison is a diagnostic tool. It does not publish GitHub checks or issue instructions to running agents.
+
+## How a working day looks
+
+1. A maintainer chooses local checks or an approved AI provider for the repository. Each agent gets its own key. First contact shows which workers have actually reached Relay.
+2. Blue reserves a folder for an issue. Gold asks for a file inside it and joins the waiting list. A third agent working on a different folder can begin immediately.
+3. Blue opens a PR. Relay checks ownership, the linked issue, changed paths and competing proposals. Local mode asks a person to check behavior and tests. AI mode can compare different implementations with the issue requirements.
+4. After release, Gold receives a branch and a time-limited reservation. The runner must see `WORK` before editing. A change to the competing proposals prompts a fresh assessment.
+
+Start with a test repository and select whether ordinary branches and forks can request independent review. The [deployment guide](README.md#live-deployment) covers the remaining limits around forks, large patches, connectivity and the merge queue.
 
 ## What is already available?
 
@@ -27,17 +38,26 @@ Use one test repository and one team. Compare two similar periods with the same 
 | Question | Measurement |
 | --- | --- |
 | Did the gate catch real conflicts? | Review a sample of flags and unflagged pairs. Count confirmed duplicates, contradictions, false positives and misses. |
-| Did work stop after a decision? | Compare the time of the pause with the last push on that branch. Check worker logs for acknowledgement. |
+| Did work stop after a decision? | Compare the pause and receipt times in Conflicts with the last push on that branch. Look for a changed commit in Relay activity. Verify actual behavior in the runner logs. |
 | Did a learned rule help? | Inspect each linked-path rejection and ask whether both changes could safely proceed. Retire overly broad rules. |
 | Did the team ship faster? | Compare median and tail time from first PR to accepted merge, plus human review minutes and reruns per accepted change. |
 | Is it economical? | Divide actual provider charges and hosting expenses by accepted changes. Track calls per repository and queue age. |
 
-The demo collision counter counts refused requests, including retries. It does not estimate tokens, money or hours saved. The activity export contains up to 300 recent events. For a long pilot retain GitHub and runner logs separately.
+The demo collision counter counts refused requests, including retries. It does not estimate tokens, money or hours saved. Administrators can search and export matching events from the last 30 days. For a longer pilot export before the oldest events expire and keep GitHub and runner logs separately. Receipt times show when Relay heard from an agent. Use GitHub to verify when a push occurred.
 
 ## Commercial scope
 
-The implementation supports repository isolation, administrator sign-in, revocable agent keys, daily model allowances and operator configuration. A sensible pilot offer is a managed repository with a monthly review allowance and a configurable ceiling. Test demand before adding billing. There is no payment collection, customer subscription system, enterprise identity federation or contractual service level in this build.
+Small teams can use local checks, reservations, the waiting list and team review for free. An optional monthly subscription adds an allowance of AI requests for one repository. Administrators can lower the daily limit. The original payer manages invoices and cancellations. See [billing operations](BILLING.md) for setup and remaining validation. Pricing, allowance size and live activation are operator choices. Enterprise identity federation and contractual service levels remain outside this build.
 
 ## Local validation
 
-The local burst test used PostgreSQL 17.12 on Windows, six pooled connections and 20 concurrent callers. In one run, 300 overlapping reservations took 886 ms in total with a 134 ms p95. Exactly one succeeded. A separate 300-event burst took 297 ms with a 31 ms p95 and left one pending repository synchronization. The benchmark invokes transaction handlers directly. It excludes HTTP, GitHub, model inference, network latency and hosting limits. Reproduce with `tests/burst.mjs`. Use these as smoke-test results, not a production capacity estimate.
+In both Windows runs, 300 requests competed for the same files and exactly one succeeded. A separate burst of 300 simulated GitHub events left one pending repository synchronization containing all 300 updates. Each run used 20 concurrent callers. The last column gives the time within which 95% of requests finished.
+
+| PostgreSQL | Workload | Total time | 95th percentile |
+| --- | --- | --- | --- |
+| 19 | 300 overlapping reservations | 1,607 ms | 387 ms |
+| 19 | 300 GitHub events | 638 ms | 65 ms |
+| 17.12 | 300 overlapping reservations | 886 ms | 134 ms |
+| 17.12 | 300 GitHub events | 297 ms | 31 ms |
+
+These are separate smoke tests. The runs used different builds and cannot isolate the effect of the database version. `tests/burst.mjs` invokes transaction handlers directly. It excludes HTTP, GitHub, model inference, network latency and hosting limits. Production capacity still needs measurement.

@@ -1,0 +1,111 @@
+.runPage {
+  max-width: 1080px;
+  line-height: 1.55;
+}
+.runBox {
+  padding: 22px;
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.runBox > button {
+  justify-self: start;
+}
+.runPage p,
+.runPage small {
+  color: #535d75;
+}
+.runPage summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #5045c4;
+}
+.runPage details > * + *,
+.runPage form > * + * {
+  margin-top: 9px;
+}
+.runRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.runPage input,
+.runPage textarea,
+.runPage select,
+.runPage label,
+.runPage code {
+  max-width: 100%;
+  min-width: 0;
+}
+.runPage textarea {
+  min-height: 84px;
+}
+.runPage code {
+  background: #f3f4fa;
+  padding: 4px 7px;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.runForm,
+.runDiff {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.runForm .wide {
+  grid-column: 1/-1;
+}
+.runPage pre {
+  font:
+    12px/1.6 'JetBrains Mono Variable',
+    monospace;
+  background: #f4f6fa;
+  padding: 12px;
+  white-space: pre-wrap;
+  max-height: 340px;
+  overflow: auto;
+}
+.runDiff > div:last-child pre {
+  background: #eefaf4;
+}
+.runBadge {
+  padding: 4px 10px;
+  color: #5045c4;
+  background: #eeecff;
+  border-radius: 16px;
+  font-size: 12px;
+  font-weight: 650;
+  text-transform: capitalize;
+}
+.runBadge.review,
+.runBadge.exported {
+  background: #e1f7ee;
+  color: #106145;
+}
+.runBadge.paused,
+.runBadge.stopped,
+.runPage [role='alert'] {
+  background: #fff1e6;
+  color: #873816;
+}
+.runPage [role='alert'] {
+  padding: 12px;
+  position: sticky;
+  top: 8px;
+  z-index: 2;
+  border-radius: 8px;
+}
+.runPage .runStop {
+  color: #a83234;
+}
+@media (max-width: 700px) {
+  .runForm,
+  .runDiff {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .runBox {
+    padding: 15px;
+  }
+}

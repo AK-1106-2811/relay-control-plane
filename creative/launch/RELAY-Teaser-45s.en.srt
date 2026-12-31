@@ -1,0 +1,68 @@
+1
+00:00:00,090 --> 00:00:01,750
+Four AI coding agents.
+
+2
+00:00:01,960 --> 00:00:03,020
+One repo.
+
+3
+00:00:03,300 --> 00:00:04,770
+Who’s changing what?
+
+4
+00:00:05,240 --> 00:00:08,560
+With Relay, agents share their plans
+before they edit.
+
+5
+00:00:09,040 --> 00:00:11,440
+Each can reserve just one function.
+
+6
+00:00:11,700 --> 00:00:13,410
+So Blue can work on tax
+
+7
+00:00:13,430 --> 00:00:15,790
+while Gold updates shipping
+in the same file.
+
+8
+00:00:16,329 --> 00:00:18,220
+Need the same code?
+
+9
+00:00:18,690 --> 00:00:21,700
+Queue up, or take another issue.
+
+10
+00:00:22,570 --> 00:00:24,990
+Relay hands it off when it’s free.
+
+11
+00:00:25,690 --> 00:00:28,020
+Even a clean merge can hide a mistake.
+
+12
+00:00:28,450 --> 00:00:31,290
+Relay spots the same discount
+in two files.
+
+13
+00:00:31,770 --> 00:00:34,380
+Test them together,
+and you see it twice.
+
+14
+00:00:34,910 --> 00:00:38,350
+AI can check the fix
+against the original issue.
+
+15
+00:00:38,850 --> 00:00:40,710
+You decide what ships.
+
+16
+00:00:41,410 --> 00:00:44,070
+How do you coordinate your agents?

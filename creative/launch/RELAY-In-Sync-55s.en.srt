@@ -1,0 +1,107 @@
+1
+00:00:00,100 --> 00:00:01,800
+Four AI coding agents.
+
+2
+00:00:01,880 --> 00:00:02,920
+One repo.
+
+3
+00:00:02,980 --> 00:00:04,040
+Who keeps them in sync?
+
+4
+00:00:04,150 --> 00:00:06,840
+With RELAY, agents share their plans
+
+5
+00:00:06,840 --> 00:00:08,200
+before they touch the code.
+
+6
+00:00:08,420 --> 00:00:10,830
+Say one wants to remove a field.
+
+7
+00:00:10,880 --> 00:00:12,310
+Another still needs it.
+
+8
+00:00:12,450 --> 00:00:14,160
+RELAY flags the conflict,
+
+9
+00:00:14,190 --> 00:00:15,820
+even across different files.
+
+10
+00:00:15,900 --> 00:00:18,760
+Two agents can reserve
+different functions
+
+11
+00:00:18,760 --> 00:00:20,020
+in the same file.
+
+12
+00:00:20,100 --> 00:00:21,680
+Need the same code?
+
+13
+00:00:21,760 --> 00:00:24,150
+RELAY hands it off when it’s free.
+
+14
+00:00:24,240 --> 00:00:27,420
+Or an agent can pick up
+the next available issue.
+
+15
+00:00:27,620 --> 00:00:29,940
+Both changes pass their tests.
+
+16
+00:00:30,030 --> 00:00:32,940
+Together, they apply
+the discount twice.
+
+17
+00:00:33,080 --> 00:00:35,640
+Eighty-one dollars instead of ninety.
+
+18
+00:00:35,760 --> 00:00:38,330
+I compare the branches in RELAY,
+
+19
+00:00:38,420 --> 00:00:41,000
+keep one fix, and pause the other.
+
+20
+00:00:41,130 --> 00:00:44,000
+RELAY flags a potentially weaker test.
+
+21
+00:00:44,050 --> 00:00:47,170
+I send a correction request
+straight to the agent.
+
+22
+00:00:47,390 --> 00:00:48,700
+I review the update.
+
+23
+00:00:48,750 --> 00:00:51,020
+Then RELAY rechecks it on GitHub.
+
+24
+00:00:51,100 --> 00:00:51,800
+RELAY.
+
+25
+00:00:51,820 --> 00:00:53,050
+Run more agents.
+
+26
+00:00:53,200 --> 00:00:54,930
+Stay in control.

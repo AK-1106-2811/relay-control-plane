@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
-import { connect, enqueue } from '../server/db.js'
+import { connect, enqueue } from './database.js'
 import {
   reserve,
   addAgent,
@@ -21,12 +21,7 @@ const repo = { id: '42', installation: '9', name: 'demo/test', branch: 'main' }
 const reserveFor = (agent, issue, paths, opts = {}) =>
   db.tx((t) => reserve(t, '42', { issue, paths, ...opts }, agent.id))
 before(async () => {
-  if (
-    process.env.RELAY_TEST_DB &&
-    !/^postgresql:\/\/[^/]+@(localhost|127\.0\.0\.1)(:\d+)?\/relay_ci$/.test(process.env.RELAY_TEST_DB)
-  )
-    throw new Error('Use a fresh local relay_ci database')
-  db = await connect(process.env.RELAY_TEST_DB)
+  db = await connect()
   await register(db, repo)
   alice = await addAgent(db, '42', { name: 'A' })
   bob = await addAgent(db, '42', { name: 'B' })
@@ -256,6 +251,12 @@ test('full worker checks both PRs, reopens opportunities on close, verifies queu
 })
 test('uninstall disables credentials and removes jobs', async () => {
   await db.tx((t) => ingest(t, 'installation', 'gone', { action: 'deleted', installation: { id: 9 } }))
-  assert.ok((await db.one('select revoked from agents where id=$1', [alice.id])).revoked)
+  assert.equal(await db.one('select id from agents where id=$1', [alice.id]), undefined)
+  const archived = await db.one(
+    "select item from workspace_history where kind='agents' and item->>'id'=$1",
+    [alice.id],
+  )
+  assert.equal(archived.item.revoked, true)
+  assert.equal('secret' in archived.item, false)
   assert.equal((await db.all('select * from jobs')).length, 0)
 })

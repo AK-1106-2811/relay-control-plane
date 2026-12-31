@@ -1,8 +1,13 @@
 import { randomUUID } from 'node:crypto'
+import { managedMatch } from './drafts.js'
 import { recordReview } from './conflicts.js'
 import { log, hash, enqueue } from './db.js'
 import { appClient, pages } from './github.js'
-import { preflight, complete, audit, context, fingerprint } from './verify.js'
+import { installationRequests } from './github-limits.js'
+import { preflight, fingerprint } from './verify.js'
+import { loadPatch, prepare, plan, review } from './review.js'
+import { coreVerdict, engine, humanVerdict, localReview, provider } from './core.js'
+import { subscription } from './meter.js'
 
 import { checkName as name } from './protection.js'
 const title = {
@@ -10,17 +15,37 @@ const title = {
   Overlap: 'Semantic overlap',
   'Spec drift': 'Issue requirements incomplete',
   Blocked: 'Review blocked',
+  'Needs review': 'Manual review needed',
+  'Changes requested': 'Reviewer requested changes',
   Error: 'Verifier unavailable',
   Verifying: 'Checking changes',
 }
 const start = (call, sha) => call('/check-runs', 'POST', { name, head_sha: sha, status: 'in_progress' })
+// A fork may be readable even when its commit cannot accept a check. Keep its
+// patch in all comparisons without losing the other checks in this sync.
+async function publish(x, action) {
+  try {
+    return await action()
+  } catch (error) {
+    if (!x.fork || error.after > 0 || ![403, 404, 422].includes(error.http)) throw error
+    return null
+  }
+}
+const unpublished = {
+  status: 'Error',
+  signable: false,
+  reason:
+    'GitHub rejected the check on this fork. Check App permissions and commit availability, then use Recheck all.',
+}
 const finish = (call, id, status, detail) =>
   call('/check-runs/' + id, 'PATCH', {
     status: 'completed',
     conclusion: status === 'Verified' ? 'success' : 'failure',
     output: {
       title: title[status],
+      ...(detail.annotations?.length ? { annotations: detail.annotations } : {}),
       summary: [
+        ...(detail.warnings || []),
         detail.reason,
         ...(detail.conflicts || []).map((p) => `#${p.number} · ${p.relation} — ${p.evidence}`),
       ]
@@ -32,7 +57,10 @@ const finish = (call, id, status, detail) =>
 export async function claim(db) {
   return db.one(
     `update jobs j set owner=$1,until_time=now()+interval '150 seconds'
- from (select repo,target from jobs where due<=now() and (owner is null or until_time<now()) order by due for update skip locked limit 1) q
+ from (select repo,target from jobs pending where due<=now() and (owner is null or until_time<now())
+   and not exists (select 1 from repos r join github_limits g on g.installation=r.installation
+     where r.id=pending.repo and g.retry_at>now())
+   order by due for update skip locked limit 1) q
  where j.repo=q.repo and j.target=q.target returning j.*`,
     [randomUUID()],
   )
@@ -44,6 +72,16 @@ async function guard(db, j, repo) {
     [j.repo, j.target, j.revision, j.owner, repo.version],
   )
   if (!row) throw Object.assign(new Error('Newer work arrived'), { stale: true })
+}
+// External calls can outlive a job, its installation or its review policy.
+// Recheck under the same locks as the write, in webhook order (repo, then job).
+// Never keep either lock while waiting for GitHub or the model.
+function commitWork(db, j, repo, write) {
+  return db.tx(async (t) => {
+    await t.one('select id from repos where id=$1 for update', [repo.id])
+    await guard(t, j, repo)
+    return write(t)
+  })
 }
 export async function settle(db, j, error) {
   await db.tx(async (t) => {
@@ -67,7 +105,7 @@ export async function settle(db, j, error) {
       )
       const msg =
         /^(GitHub|Verifier) HTTP \d+$/.test(error.message) ||
-        error.message === 'Daily model limit reached'
+        ['Daily model limit reached', 'AI period limit reached'].includes(error.message)
           ? error.message
           : 'Unable to finish verification'
       await t.all(
@@ -89,7 +127,7 @@ async function persist(db, r, x, status, detail) {
       pr.number,
       pr.head.sha,
       pr.title,
-      pr.head.ref,
+      x.fork ? (pr.head.repo?.id || 'deleted') + ':' + pr.head.ref : pr.head.ref,
       lease?.issue,
       lease?.name || pr.user?.login || 'GitHub',
       status,
@@ -101,12 +139,19 @@ async function persist(db, r, x, status, detail) {
       db,
       r.id,
       status === 'Verified' ? 'verified' : 'blocked',
-      `#${pr.number} · ${status} · ${pr.title}`,
+      `#${pr.number} · ${status} · ` +
+        (detail.conflicts?.length
+          ? `#${detail.conflicts[0].number} · ${detail.conflicts[0].evidence}`
+          : detail.warnings?.[0] || pr.title),
     )
 }
 const same = (a, b) =>
+  a.number === b.number &&
+  a.head.repo?.id === b.head.repo?.id &&
+  a.user?.id === b.user?.id &&
   a.head.sha === b.head.sha &&
   a.base.sha === b.base.sha &&
+  a.base.ref === b.base.ref &&
   a.head.ref === b.head.ref &&
   a.title === b.title &&
   a.body === b.body &&
@@ -115,21 +160,33 @@ async function load(db, repo, call, j) {
   const open = await pages(call, '/pulls?state=open&sort=created&direction=asc')
   const prior = await db.all('select * from pulls where repo=$1', [repo.id])
   const holds = await db.all('select * from holds where repo=$1', [repo.id])
+  const requests = await db.all('select * from change_requests where repo=$1', [repo.id])
   const all = []
-  let bytes = 0
   for (const item of open) {
     await guard(db, j, repo)
     const pr = await call('/pulls/' + item.number)
     if (!same(pr, item) || pr.state !== 'open')
       throw Object.assign(new Error('PR changed'), { stale: true })
     const old = prior.find((x) => x.num === pr.number)
-    const lease = await db.one(
-      `select l.*,a.name,(l.released is null and l.expires>clock_timestamp()) active
-  from leases l join agents a on a.id=l.agent where l.repo=$1 and l.branch=$2 and not a.revoked`,
-      [repo.id, pr.head.ref],
-    )
-    const authorized =
+    // A ref in a different repository can have the same name as a local lease.
+    const fork = pr.head.repo?.id !== pr.base.repo.id
+    const lease = fork
+      ? null
+      : await db.one(
+          `select l.*,a.name,r.state as run_state,r.expected,r.base,(l.released is null and l.expires>clock_timestamp()) active
+  from leases l join agents a on a.id=l.agent left join controlled_runs r on r.lease=l.id where l.repo=$1 and l.branch=$2 and not a.revoked`,
+          [repo.id, pr.head.ref],
+        )
+    let authorized =
       !!lease && (lease.active || (old?.sha === pr.head.sha && old.detail.proof === lease.id))
+    if (repo.managed_only && !lease?.controlled) authorized = false
+    if (authorized && lease.controlled) authorized = await managedMatch(call, pr, lease)
+    // Reserved assignments never become ordinary contributions after expiry,
+    // revocation or a branch rename. The author type is not a trust boundary.
+    const reserved = Boolean(
+      lease || old?.detail.reserved || old?.detail.proof || /^relay\//i.test(pr.head.ref),
+    )
+    const contribution = Boolean(!repo.managed_only && repo.mixed && !reserved)
     let issue
     if (lease) {
       try {
@@ -138,21 +195,39 @@ async function load(db, repo, call, j) {
         if (e.http !== 404) throw e
       }
     }
-    const limit = Number(process.env.MAX_CONTEXT_BYTES || 160000)
-    const files =
-      pr.changed_files > 500 || bytes > limit ? [] : await pages(call, '/pulls/' + pr.number + '/files')
-    bytes += Buffer.byteLength(JSON.stringify(files.map((f) => f.patch)))
-    if (bytes > limit) files.length = 0
-    all.push({
-      pr,
-      lease,
-      authorized,
-      issue,
-      old,
-      files,
-      hold: holds.find((h) => h.num === pr.number),
-      complete: complete(files, pr.changed_files),
-    })
+    const patch = await loadPatch(call, pr, () => guard(db, j, repo))
+    // The base branch tip can match even when the patches start at different
+    // ancestors. Compare immutable commits only for opt-in section edits.
+    let mergeBase
+    if (lease?.section && authorized && patch.complete && open.length > 1) {
+      try {
+        const comparison = await call('/compare/' + pr.base.sha + '...' + pr.head.sha + '?per_page=1')
+        const sha = comparison?.merge_base_commit?.sha
+        if (typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha)) mergeBase = sha
+      } catch (e) {
+        if (e.after || ![404, 422].includes(e.http)) throw e
+      }
+    }
+    all.push(
+      prepare({
+        pr,
+        mergeBase,
+        lease,
+        authorized,
+        fork,
+        reserved,
+        contribution,
+        issue,
+        old,
+        ...patch,
+        hold: holds.find(
+          (h) =>
+            h.num === pr.number ||
+            (lease && h.issue === lease.issue && open.some((item) => item.number === h.num)),
+        ),
+        request: requests.find((r) => r.num === pr.number && r.sha === pr.head.sha),
+      }),
+    )
   }
   return all
 }
@@ -161,14 +236,117 @@ async function assertHeads(call, all) {
   if (latest.length !== all.length || all.some((x, i) => !same(x.pr, latest[i])))
     throw Object.assign(new Error('PR set changed'), { stale: true })
 }
+async function assertIssue(call, x) {
+  if (x.contribution) return
+  // A maintainer can edit the acceptance criteria during a slow review.
+  const issue = await call('/issues/' + x.lease.issue)
+  if (
+    issue.state !== 'open' ||
+    issue.pull_request ||
+    issue.number !== x.issue.number ||
+    issue.title !== x.issue.title ||
+    issue.body !== x.issue.body
+  )
+    throw Object.assign(new Error('Issue changed'), { stale: true })
+}
+function scopeFor(x, all, mode, readyOnly) {
+  // Drafts still have a failing check and participate in shared-SHA checks.
+  // The same comparison set is used at review time and in the merge queue.
+  const peers = all.filter((peer) => peer !== x && !(readyOnly && peer.pr.draft === true))
+  if (mode === 'model') {
+    const local = plan(x, peers, true)
+    const remote = plan(
+      x,
+      peers.filter((p) => p.authorized),
+    )
+    // Bind the gate to every peer. A provider only receives reserved revisions.
+    return { ...local, remote, digest: fingerprint([local.digest, remote.digest]) }
+  }
+  return plan(x, peers, mode === 'core' || mode === 'contribution')
+}
+function assessment(x, all, repo, model) {
+  const block = preflight(x, all)
+  const mode = x.contribution ? 'contribution' : model && !repo.verifier ? 'custom' : engine(repo)
+  const scope = scopeFor(x, all, mode, repo.ready_only)
+  const digest = fingerprint([
+    // Re-evaluate old approvals with the new behavior and test evidence.
+    'gate-v4',
+    repo.id,
+    repo.installation,
+    mode,
+    repo.provider_id,
+    repo.team_reviews,
+    repo.mixed,
+    ...(repo.ready_only ? ['compare-when-ready'] : []),
+    mode === 'model' ? repo.plan?.active : null,
+    x.reserved,
+    x.pr.user?.id,
+    block,
+    x.lease?.id,
+    scope.digest,
+    ...(x.old?.detail.reviewRound ? [x.old.detail.reviewRound] : []),
+    ...(repo.independent_review ? ['independent-review'] : []),
+    ...(x.request ? [x.request.id] : []),
+  ])
+  return { block, scope, digest, mode }
+}
+
+async function verifyChange(db, j, repo, x, assessment, model) {
+  const { scope, digest, mode } = assessment
+  let warnings
+  if (mode === 'core' || mode === 'contribution') return coreVerdict(db, repo, x, scope, digest)
+  if (mode === 'model') {
+    if (!repo.provider_id || repo.provider_id !== provider()?.id)
+      return {
+        status: 'Needs review',
+        reason:
+          'The AI provider changed or is unavailable. Select a provider or local review in Settings.',
+      }
+    // Exact conflicts can be reported without sending any code to a provider.
+    const local = localReview(x, scope.peers)
+    if (local.conflicts) return local
+    warnings = local.warnings
+    if (scope.remote && scope.warning) return { status: 'Needs review', reason: scope.warning }
+    if (repo.plan && !repo.plan.active)
+      return {
+        status: 'Needs review',
+        reason:
+          'AI review requires an active subscription for this repository. An administrator can activate AI or switch to free local review in Settings.',
+      }
+  }
+  let result = await review(
+    db,
+    repo.id,
+    scope.remote || scope,
+    model,
+    () => guard(db, j, repo),
+    (write) => commitWork(db, j, repo, write),
+  )
+  if (warnings?.length) result = { ...result, warnings }
+  if (mode === 'model' && repo.independent_review && result.status === 'Verified')
+    result = await humanVerdict(db, repo, x, digest, { ...result, modelReason: result.reason })
+  if (scope.remote && scope.peers.some((p) => !p.authorized)) {
+    return {
+      ...result,
+      reason:
+        result.reason +
+        ' Unreserved changes were compared locally for shared files and matching edits only.',
+    }
+  }
+  return result
+}
+
 export async function sync(db, j, repo, call, model) {
   const all = await load(db, repo, call, j)
   const changed = []
   for (const x of all) {
-    const block = preflight(x, all)
-    const digest = fingerprint([block, x.pr.head.sha, x.pr.base.sha, x.lease?.id, context(x, all)])
+    const { block, scope, digest, mode } = assessment(x, all, repo, model)
     if (
       x.old?.detail.digest === digest &&
+      // Older contribution checks did not record the confirming GitHub ID.
+      (!x.contribution || x.old.detail.independent !== undefined) &&
+      !x.old.detail.confirming &&
+      !x.old.detail.requesting &&
       !['Verifying', 'Error'].includes(x.old.status) &&
       !j.payload.force
     )
@@ -177,18 +355,52 @@ export async function sync(db, j, repo, call, model) {
     const check =
       x.old?.status === 'Verifying' && x.old.sha === x.pr.head.sha && x.old.detail.check
         ? { id: x.old.detail.check }
-        : await start(call, x.pr.head.sha)
+        : await publish(x, () => start(call, x.pr.head.sha))
     const detail = {
       digest,
-      check: check.id,
+      engine: mode,
+      independent: repo.independent_review,
+      reviewRound: x.old?.detail.reviewRound,
+      request: x.request,
+      contribution: x.contribution,
+      reserved: x.reserved,
+      paused: Boolean(x.hold),
+      fork: x.fork,
+      author: x.pr.user?.id ? String(x.pr.user.id) : null,
+      check: check?.id,
       proof: x.authorized ? x.lease.id : null,
       files: x.files.map((f) => f.filename),
       issueTitle: x.issue?.title,
-      peers: all.length - 1,
+      peers: scope.peers.length,
       reason: 'Comparing this revision with the issue and open pull requests.',
     }
-    changed.push({ x, block, detail })
-    await persist(db, repo, x, 'Verifying', detail)
+    changed.push({ x, block, detail, mode })
+    await commitWork(db, j, repo, async (t) => {
+      await t.all('delete from change_requests where repo=$1 and num=$2 and sha<>$3', [
+        repo.id,
+        x.pr.number,
+        x.pr.head.sha,
+      ])
+      await t.all(
+        `delete from attestations where repo=$1 and num=$2 and
+         (digest<>$3 or ($4::boolean and (actor_id is null or actor_id=$5)))`,
+        [
+          repo.id,
+          x.pr.number,
+          digest,
+          Boolean(x.contribution || repo.independent_review),
+          detail.author,
+        ],
+      )
+      if (x.hold && x.old && x.old.sha !== x.pr.head.sha)
+        await log(
+          t,
+          repo.id,
+          'handoff',
+          `Relay observed a different commit on #${x.pr.number} during the pause on #${x.hold.num}`,
+        )
+      await persist(t, repo, x, 'Verifying', detail)
+    })
   }
   let error
   for (const item of changed) {
@@ -197,60 +409,90 @@ export async function sync(db, j, repo, call, model) {
     let verdict
     try {
       verdict = block
-        ? { status: 'Blocked', reason: block }
-        : await audit(db, repo.id, context(x, all), model)
+        ? { status: block === x.problem ? 'Needs review' : 'Blocked', reason: block }
+        : x.request
+          ? {
+              status: 'Changes requested',
+              reason: x.contribution
+                ? 'A reviewer requested changes. Ask the maintainer for details before submitting a new revision.'
+                : 'A reviewer requested changes to this commit. Read the note in Relay and submit a new revision.',
+            }
+          : await verifyChange(
+              db,
+              j,
+              repo,
+              x,
+              {
+                scope: scopeFor(x, all, item.mode, repo.ready_only),
+                digest: detail.digest,
+                mode: item.mode,
+              },
+              model,
+            )
     } catch (e) {
+      if (e.stale) throw e
       error = e
       verdict = {
         status: 'Error',
-        reason: 'The verifier could not return a complete assessment. Relay will retry.',
+        reason:
+          e.message === 'AI period limit reached'
+            ? 'This repository has used its AI allowance. Wait for renewal or choose local review in Settings.'
+            : e.message === 'Daily model limit reached'
+              ? 'Daily AI budget exhausted. Relay will retry after midnight UTC. A maintainer can switch to local review in Settings.'
+              : 'The verifier could not return a complete assessment. Relay will retry.',
       }
     }
     Object.assign(detail, verdict)
   }
-  // A conflict found in either direction must prevent the other side from passing.
+  const pending = new Map(changed.map((c) => [c.x, c]))
+  const byNumber = new Map(all.map((x) => [x.pr.number, x]))
+  // Only a local finding already reviewed for this exact peer can be waived.
   for (const x of all) {
-    const current = changed.find((c) => c.x === x)
+    const current = pending.get(x)
     const report = current?.detail || x.old?.detail
     for (const conflict of report?.conflicts || []) {
-      const peer = all.find((y) => y.pr.number === conflict.number)
+      const peer = byNumber.get(conflict.number)
       if (!peer) continue
-      let other = changed.find((c) => c.x === peer)
-      if (!other && peer.old?.status === 'Verified') {
+      let other = pending.get(peer)
+      const reviewed = other?.detail || peer.old?.detail
+      if (reviewed?.overridden && reviewed.conflicts.some((c) => c.number === x.pr.number)) continue
+      if (!other && (peer.old?.status === 'Verified' || peer.old?.detail.signable)) {
         await guard(db, j, repo)
-        const check = await start(call, peer.pr.head.sha)
-        other = { x: peer, detail: { ...peer.old.detail, check: check.id } }
+        const check = await publish(peer, () => start(call, peer.pr.head.sha))
+        other = { x: peer, detail: { ...peer.old.detail, check: check?.id } }
         changed.push(other)
+        pending.set(peer, other)
       }
-      if (other?.detail.status === 'Verified')
+      if (other && (other.detail.status === 'Verified' || other.detail.signable))
         Object.assign(other.detail, {
           status: 'Overlap',
+          signable: false,
           reason: 'The review of #' + x.pr.number + ' found a related change.',
           conflicts: [{ ...conflict, number: x.pr.number }],
         })
     }
   }
   await assertHeads(call, all)
-  await guard(db, j, repo)
-  await db.all('delete from pulls where repo=$1 and not (num=any($2::int[]))', [
-    repo.id,
-    all.map((x) => x.pr.number),
-  ])
-  for (const table of ['holds', 'strikes'])
-    await db.all(`delete from ${table} where repo=$1 and not (num=any($2::int[]))`, [
-      repo.id,
-      all.map((x) => x.pr.number),
-    ])
+  await commitWork(db, j, repo, async (t) => {
+    const numbers = all.map((x) => x.pr.number)
+    for (const table of ['pulls', 'holds', 'strikes', 'attestations', 'change_requests'])
+      await t.all(`delete from ${table} where repo=$1 and not (num=any($2::int[]))`, [repo.id, numbers])
+  })
   for (const { x, detail } of changed) {
+    if (detail.status === 'Verified') await assertIssue(call, x)
     await guard(db, j, repo)
-    await finish(call, detail.check, detail.status, detail)
-    await db.tx(async (t) => {
+    if (
+      !detail.check ||
+      (await publish(x, () => finish(call, detail.check, detail.status, detail))) === null
+    )
+      Object.assign(detail, unpublished)
+    await commitWork(db, j, repo, async (t) => {
       await persist(t, repo, x, detail.status, detail)
       if (!x.hold) await recordReview(t, repo.id, x.pr, x.lease, detail.status)
     })
   }
   if (error) throw error
-  await db.all('update repos set synced=now() where id=$1', [repo.id])
+  await commitWork(db, j, repo, (t) => t.all('update repos set synced=now() where id=$1', [repo.id]))
 }
 function patchKey(files) {
   return hash(
@@ -263,6 +505,7 @@ function patchKey(files) {
 }
 export async function group(db, j, repo, call, model) {
   const g = j.payload
+  await guard(db, j, repo)
   const check = await start(call, g.head_sha)
   const all = await load(db, repo, call, j)
   const comparison = await call('/compare/' + g.base_sha + '...' + g.head_sha)
@@ -270,6 +513,7 @@ export async function group(db, j, repo, call, model) {
   const candidates = all.filter(
     (x) =>
       x.pr.base.sha === g.base_sha &&
+      (!g.base_ref || g.base_ref === 'refs/heads/' + x.pr.base.ref) &&
       x.complete &&
       files.length < 300 &&
       patchKey(x.files) === patchKey(files),
@@ -280,16 +524,30 @@ export async function group(db, j, repo, call, model) {
   }
   if (candidates.length === 1) {
     const x = candidates[0]
-    const block = preflight(x, all)
+    const assessmentNow = assessment(x, all, repo, model)
+    const { block, digest } = assessmentNow
     if (block) verdict.reason = block
-    else if (x.old?.sha === x.pr.head.sha && x.old.status === 'Verified')
-      verdict = await audit(db, repo.id, context(x, all), model)
-    else verdict.reason = 'The current PR revision has no passing Relay check.'
+    else if (
+      x.lease?.controlled &&
+      !(await managedMatch(call, { base: { sha: g.base_sha }, head: { sha: g.head_sha } }, x.lease))
+    )
+      verdict.reason = 'Queued files differ from the approved managed draft.'
+    else if (x.request) verdict.reason = 'A reviewer requested changes to this revision.'
+    else if (
+      x.old?.sha === x.pr.head.sha &&
+      x.old.status === 'Verified' &&
+      x.old.detail.digest === digest
+    )
+      verdict = await verifyChange(db, j, repo, x, assessmentNow, model)
+    else verdict.reason = 'The current change and its peers need an up-to-date passing Relay check.'
   }
   await assertHeads(call, all)
+  if (verdict.status === 'Verified') await assertIssue(call, candidates[0])
   await guard(db, j, repo)
   await finish(call, check.id, verdict.status, verdict)
-  await log(db, repo.id, 'queue', 'Merge group ' + j.target.slice(0, 8) + ' · ' + verdict.status)
+  await commitWork(db, j, repo, (t) =>
+    log(t, repo.id, 'queue', 'Merge group ' + j.target.slice(0, 8) + ' · ' + verdict.status),
+  )
 }
 export async function runOne(db, client = appClient, model) {
   const job = await claim(db)
@@ -297,7 +555,11 @@ export async function runOne(db, client = appClient, model) {
   let error
   try {
     const repo = await db.one('select * from repos where id=$1 and not disabled', [job.repo])
-    if (repo) await (job.target === 'sync' ? sync : group)(db, job, repo, await client(repo), model)
+    if (repo) {
+      if (repo.verifier === 'model') repo.plan = await subscription(db, repo)
+      const call = installationRequests(db, repo, await client(repo))
+      await (job.target === 'sync' ? sync : group)(db, job, repo, call, model)
+    }
   } catch (e) {
     error = e
   }
@@ -306,10 +568,26 @@ export async function runOne(db, client = appClient, model) {
 }
 export async function maintain(db) {
   await db.tx(async (t) => {
-    for (const table of ['deliveries', 'events', 'reviews'])
+    for (const table of [
+      'deliveries',
+      'events',
+      'reviews',
+      'billing_events',
+      'issue_plans',
+      'watch_reports',
+    ])
       await t.all(`delete from ${table} where at<now()-interval '30 days'`)
     await t.all('delete from usage_daily where day<current_date-30')
     await t.all('delete from sessions where expires<now()')
+    await t.all('delete from mcp_setups where expires<now()')
+    await t.all('delete from mcp_clients where expires<now()')
+    await t.all(`delete from mcp_grants g using agents a where g.agent=a.id
+      and (a.revoked or a.key_expires<=now() or a.key_version<>g.version or g.code_until<=now())`)
+    await t.all("delete from login_attempts where started < now()-interval '10 minutes'")
+    await t.all("delete from session_revocations where revoked_at < now()-interval '1 day'")
+    await t.all("delete from installation_revocations where revoked_at < now()-interval '1 day'")
+    await t.all('delete from request_windows where expires<now()')
+    await t.all("delete from github_limits where retry_at<now()-interval '5 minutes'")
     await t.all(
       "delete from leases where expires<now()-interval '30 days' and not exists(select 1 from pulls p where p.repo=leases.repo and p.branch=leases.branch)",
     )
@@ -332,6 +610,7 @@ export function workers(db, client = appClient, model) {
       } catch (e) {
         console.error('Worker database error', e.code)
       }
+      if (stopped) break
       // Back off when no work is due. A local webhook wakes sleeping workers.
       await new Promise((resolve) => {
         const wake = () => {
@@ -345,14 +624,19 @@ export function workers(db, client = appClient, model) {
     }
   }
   const loops = Array.from({ length: Math.min(10, Number(process.env.WORKERS || 2)) }, loop)
-  const timer = setInterval(
-    () => maintain(db).catch((e) => console.error('Maintenance failed', e.code)),
-    300000,
-  )
+  let maintenance
+  const timer = setInterval(() => {
+    if (!maintenance)
+      maintenance = maintain(db)
+        .catch((e) => console.error('Maintenance failed', e.code))
+        .finally(() => {
+          maintenance = null
+        })
+  }, 300000)
   return async () => {
     stopped = true
     process.emit('relay:queued')
     clearInterval(timer)
-    await Promise.all(loops)
+    await Promise.all([...loops, maintenance])
   }
 }
