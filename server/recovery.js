@@ -8,6 +8,8 @@ export const recoveryTables = [
   'leases',
   'controlled_runs',
   'waitlist',
+  'issue_plans',
+  'watch_reports',
   'pulls',
   'events',
   'deliveries',

@@ -139,7 +139,10 @@ async function persist(db, r, x, status, detail) {
       db,
       r.id,
       status === 'Verified' ? 'verified' : 'blocked',
-      `#${pr.number} · ${status} · ${pr.title}`,
+      `#${pr.number} · ${status} · ` +
+        (detail.conflicts?.length
+          ? `#${detail.conflicts[0].number} · ${detail.conflicts[0].evidence}`
+          : detail.warnings?.[0] || pr.title),
     )
 }
 const same = (a, b) =>
@@ -266,8 +269,8 @@ function assessment(x, all, repo, model) {
   const mode = x.contribution ? 'contribution' : model && !repo.verifier ? 'custom' : engine(repo)
   const scope = scopeFor(x, all, mode, repo.ready_only)
   const digest = fingerprint([
-    // A decision made before import filtering could cover different evidence.
-    scope.peers.length ? 'gate-v3' : 'gate-v2',
+    // Re-evaluate old approvals with the new behavior and test evidence.
+    'gate-v4',
     repo.id,
     repo.installation,
     mode,
@@ -565,7 +568,14 @@ export async function runOne(db, client = appClient, model) {
 }
 export async function maintain(db) {
   await db.tx(async (t) => {
-    for (const table of ['deliveries', 'events', 'reviews', 'billing_events'])
+    for (const table of [
+      'deliveries',
+      'events',
+      'reviews',
+      'billing_events',
+      'issue_plans',
+      'watch_reports',
+    ])
       await t.all(`delete from ${table} where at<now()-interval '30 days'`)
     await t.all('delete from usage_daily where day<current_date-30')
     await t.all('delete from sessions where expires<now()')

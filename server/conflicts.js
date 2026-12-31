@@ -148,7 +148,8 @@ export async function acknowledge(db, repo, agent, leaseId, input) {
 
 export async function instructions(db, agent, leaseId = null) {
   const leases = await db.all(
-    `select l.id,l.issue,l.branch,l.expires,l.paths,l.section,l.intent is not null as planned,l.intent_version as "intentVersion",p.num,p.status,h.reason,h.keep,
+    `select l.id,l.issue,l.branch,l.expires,l.paths,l.section,l.intent is not null as planned,l.intent_version as "intentVersion",p.num,p.status,coalesce(h.reason,p.detail->>'reason') as reason,h.keep,
+ p.detail->'conflicts' as conflicts,
  h.pause_id as "pauseId",h.receipts->l.id::text->>'at' as "acknowledgedAt",
  p.sha as commit,p.detail->>'digest' as digest,p.detail->'request'->>'id' as request_id,
  case when p.status='Changes requested' and h.num is null and l.released is null and l.expires>clock_timestamp()
@@ -164,7 +165,13 @@ export async function instructions(db, agent, leaseId = null) {
  where l.agent=$1 and ($2::uuid is null or l.id=$2) and ((l.released is null and l.expires>clock_timestamp()) or p.num is not null or h.num is not null) order by l.created desc`,
     [agent, leaseId],
   )
-  const tasks = leases.map(({ digest, request_id, ...task }) => {
+  const tasks = leases.map(({ digest, request_id, conflicts, ...task }) => {
+    if (Array.isArray(conflicts) && conflicts.length)
+      task.conflicts = conflicts.map(({ number, relation, evidence }) => ({
+        number,
+        relation,
+        evidence,
+      }))
     if (task.action === 'REVIEW_FEEDBACK' && task.commit && digest)
       task.reviewId = hash(
         JSON.stringify([task.id, task.num, task.commit, task.status, digest, request_id]),
@@ -197,10 +204,20 @@ export async function checkWork(db, agent, id, input) {
   const rows = await instructions(db, agent, z.uuid().parse(id))
   if (!rows.length) fail(404, 'No current reservation for this agent. Read status again.')
   const pause = rows.find((r) => r.action === 'STOP')
-  if (pause) fail(423, pause.reason, { action: 'STOP', pauseId: pause.pauseId })
+  if (pause)
+    fail(423, pause.reason, { action: 'STOP', pauseId: pause.pauseId, conflicts: pause.conflicts })
   if (rows.length !== 1)
     fail(409, 'Multiple proposals share the reservation. Coordinate before editing.')
   const [row] = rows
+  if (row.action === 'COORDINATE')
+    fail(409, row.reason || 'Compare the competing proposals and coordinate before editing.', {
+      allowed: false,
+      action: row.action,
+      num: row.num,
+      conflicts: row.conflicts,
+      alerts: row.alerts,
+      moreAlerts: !!row.moreAlerts,
+    })
   if (row.action === 'REVIEW_FEEDBACK') {
     if (
       await db.one(
@@ -213,7 +230,10 @@ export async function checkWork(db, agent, id, input) {
     if (!row.reviewId || reviewed !== row.reviewId)
       fail(409, 'Read the latest review and check its revision before retrying.', { action: row.action })
   } else if (row.action !== 'WORK' || reviewed) {
-    fail(423, 'Read the current assignment before editing.', { action: row.action })
+    fail(423, row.reason || 'Read the current assignment before editing.', {
+      action: row.action,
+      conflicts: row.conflicts,
+    })
   }
   if (row.branch !== branch) fail(409, 'Use the assigned branch.')
   for (const path of paths) {

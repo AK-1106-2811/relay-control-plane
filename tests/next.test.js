@@ -108,7 +108,15 @@ test('batch validation fails closed and simultaneous workers select different ta
   await assert.rejects(next(0, pick(pricing, report)), /already used/)
 })
 
-test('CLI and opt-in MCP use the configured plan, preserve warnings and restrict status by owner', async (t) => {
+test('prefer a non-conflicting plan even if the first file is free', async (t) => {
+  const { next } = await setup(t)
+  await next(0, pick(pricing))
+  const selected = await next(1, pick(task(18, 'another.js'), report))
+  assert.equal(selected.lease.issue, 12)
+  assert.deepEqual(selected.alerts, [])
+})
+
+test('CLI and opt-in MCP use the configured plan, stop on conflict and restrict status by owner', async (t) => {
   const { db, agents, next, hold } = await setup(t)
   const { lease: peer } = await next(0, pick(pricing))
   await hold(1, { issue: 30, paths: ['other.js'] })
@@ -136,8 +144,10 @@ test('CLI and opt-in MCP use the configured plan, preserve warnings and restrict
     assert.equal((await done)[0], expected, output)
     return JSON.parse(output)
   }
-  const result = await run(['next', file])
+  const result = await run(['next', file], '', 3)
   assert.equal(result.alerts.length, 1)
+  assert.equal(result.action, 'COORDINATE')
+  assert.match(result.instructions, /Plan conflict with #11/)
   const { id, branch } = result.lease
   assert.deepEqual(await run(['status', peer.id]), [])
   assert.deepEqual(

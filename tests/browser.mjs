@@ -6,6 +6,7 @@ import { once } from 'node:events'
 import { application } from '../server/app.js'
 import { seed } from '../server/demo.js'
 import { reserve } from '../server/leases.js'
+import { publish } from '../server/intents.js'
 import { acknowledge } from '../server/conflicts.js'
 import { runOne } from '../server/worker.js'
 const db = await connect()
@@ -14,11 +15,17 @@ for (const [issue, op] of [
   [221, 'change'],
   [219, 'use'],
 ]) {
-  await db.all("update leases set intent=$1::jsonb where repo='demo' and issue=$2", [
-    JSON.stringify([{ kind: 'api', key: '/session', op }]),
-    issue,
-  ])
+  const lease = await db.one("select id,agent from leases where repo='demo' and issue=$1", [issue])
+  await db.tx((t) =>
+    publish(t, 'demo', lease.agent, lease.id, { claims: [{ kind: 'api', key: '/session', op }] }),
+  )
 }
+await db.all("update pulls set detail=detail || $1::jsonb where repo='demo' and num=247", [
+  JSON.stringify({
+    warnings: ['Check the refresh path together.'],
+    probes: [{ number: 244, summary: 'Example input 100 produced 90 and 80.' }],
+  }),
+])
 const server = application(db, true).listen(0, '127.0.0.1')
 await new Promise((r) => server.once('listening', r))
 let browser
@@ -30,6 +37,26 @@ try {
   page.setDefaultNavigationTimeout(30000)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
+  // Exercise the report view independently of the local runner and upload service.
+  await page.route('**/api/repos/demo?activity=latest', async (route) => {
+    const response = await route.fetch()
+    const snapshot = await response.json()
+    snapshot.watchReports = [
+      {
+        name: 'Codex',
+        at: '2026-12-31T11:00:00.000Z',
+        failed: true,
+        message: 'Issues #221 and #219 failed together at 123abc and 789def.',
+      },
+      {
+        name: 'Claude Code',
+        at: '2026-12-31T10:00:00.000Z',
+        failed: false,
+        message: 'The previous pair passed.',
+      },
+    ]
+    await route.fulfill({ response, json: snapshot })
+  })
   await page.goto('http://127.0.0.1:' + server.address().port)
   await page.waitForSelector('.map')
   assert.equal(await page.locator('meta[name="google-site-verification"]').count(), 0)
@@ -49,6 +76,36 @@ try {
     assert.equal(await page.evaluate(() => document.body.scrollWidth), width)
   }
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByText(/1 plan conflict · 1 competing pair/).waitFor()
+  await page.getByText(/1 local failure report/).waitFor()
+  await click('Review findings')
+  await wait('Local agent reports')
+  await wait('Failure reported')
+  await wait('Issues #221 and #219 failed together at 123abc and 789def.')
+  await wait('The previous pair passed.')
+  await page.locator('time[datetime="2026-12-31T11:00:00.000Z"]').waitFor()
+  await page.unroute('**/api/repos/demo?activity=latest')
+  await wait('Work check blocked')
+  assert.equal(await page.getByText('Work check blocked', { exact: true }).count(), 1)
+  await page.getByRole('button', { name: /Issue #219 · use api/ }).click()
+  await wait('Lease details')
+  await click('Close')
+  await wait('Check the refresh path together.')
+  await wait('With #244 · Example input 100 produced 90 and 80.')
+  await click('Review #247')
+  await page
+    .locator('dialog')
+    .getByText(/Example input 100/)
+    .waitFor()
+  await click('Close')
+  await click('View activity history')
+  await wait('Repository activity')
+  await page
+    .locator('.activityLog')
+    .getByText(/Plan conflict.*\/session/)
+    .waitFor()
+  await click('Review findings')
+  await wait('Plan conflicts')
   await click('Menu')
   await click('File leases')
   await wait('Planned changes')
@@ -68,6 +125,7 @@ try {
   await loadReport({})
   await page.getByText(/Choose a valid RELAY/).waitFor()
   await loadReport({
+    checkedAt: '2026-12-31T12:00:00.000Z',
     outcome: 'merge checks only',
     runs: 0,
     cases: ['main', 'feat/token-rotation', 'consumer'].map((ref, i) => ({
@@ -93,6 +151,7 @@ try {
     ],
   })
   await wait('client.ts:42')
+  await page.locator('time[datetime="2026-12-31T12:00:00.000Z"]').waitFor()
   await page.getByText(/Stale or different head/).waitFor()
   assert.equal(await page.evaluate(() => document.body.scrollWidth), 390)
   await click('Clear report')

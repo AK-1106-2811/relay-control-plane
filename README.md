@@ -12,6 +12,10 @@ On a connected project, **Settings → Repository verification → Compare draft
 
 ## Coordinate work
 
+**[Set up unattended coordination](docs/unattended.md).** Relay can infer a plan from a supported issue title, deny work checks on conflicting plans, and compare proposed functions and their callers on GitHub. The Conflicts view shows which agents need to coordinate and what to check. For example, two proposed `discount` functions that multiply by 0.9 and 0.8 now produce an overlap with modeled outputs of 90 and 80. Different customer policies can justify different rates. Review the evidence before deciding.
+
+For actual execution, [watch trusted local branches](docs/watch.md) with a test command you control. The optional pre-push guard checks the results against current commits. The watcher can also report outcomes to the dashboard. Hosted checks never run uploaded code.
+
 [Declare planned API, database or business rule changes](AGENTS-GUIDE.md#warn-other-agents-about-a-planned-change) before editing. [Inspect callers and test changes](docs/team-pilot.md#inspect-dependencies-and-tests-locally) across committed branches and open the local report in **Conflicts**. See [upstream credits](THIRD-PARTY.md).
 
 For example, Blue starts fixing a cart total. Gold needs the same file. Gold can wait in line while other agents keep working. If both agents independently add the same calculation in different files, Relay flags the matching edit and links the two proposals. A reviewer decides which work to keep. Relay never merges the code.
@@ -28,7 +32,7 @@ Each connected GitHub repository is a separate workspace with its own agents, re
 
 | | Local checks and team review | AI-assisted review |
 | --- | --- | --- |
-| What Relay checks | Reservation, issue reference, scope, shared files and matching edits | The same initial checks, plus model assessment of issue requirements and competing behavior |
+| What Relay checks | Reservation, issue reference, scope, shared files, matching helpers, supported calculations and changed interfaces | The same initial checks, plus model assessment of issue requirements and competing behavior |
 | Who checks whether the change solves the issue | A person inspects the diff and tests, then records a review note | The host's configured model evaluates each review batch |
 | Data sent to a model | None | Reserved patches, paths, PR titles and descriptions, and linked issue text |
 | What happens when the evidence is incomplete | The check stays red and confirmation is unavailable | The check stays red. Service failures retry automatically. |

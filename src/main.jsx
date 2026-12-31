@@ -847,6 +847,7 @@ function Shell() {
           </div>
           {page === 'Overview' ? (
             <>
+              <ConflictSummary />
               {user.publicFree ? (
                 <FirstSteps key={repo.id} />
               ) : (
@@ -873,7 +874,10 @@ function Shell() {
           ) : page === 'Runs' && data.runs ? (
             <Runs key={repo.id} {...values} />
           ) : page === 'Activity log' ? (
-            <ActivityLog key={repo.id} repo={repo.id} latest={events[0]?.id} />
+            <>
+              <ConflictSummary />
+              <ActivityLog key={repo.id} repo={repo.id} latest={events[0]?.id} />
+            </>
           ) : page === 'Settings' ? (
             <SettingsPage />
           ) : (
@@ -1942,6 +1946,7 @@ function Content({ type, item }) {
           <CopyBox value={p.branch} />
           <h3>Verification report</h3>
           <p>{p.detail.reason}</p>
+          <ProbeResults pull={p} />
           {warning}
           <ReviewActions
             key={p.detail.digest || p.num}
@@ -1975,7 +1980,9 @@ function Content({ type, item }) {
               <TriangleAlert />
               <div>
                 #{c.number} · {c.relation}
-                <small>{c.evidence}</small>
+                {!p.detail.probes?.some(
+                  (probe) => probe.number === c.number && probe.summary === c.evidence,
+                ) && <small>{c.evidence}</small>}
               </div>
               <ChevronRight />
             </button>
@@ -2310,20 +2317,155 @@ createRoot(document.getElementById('root')).render(
   consent ? <McpConsent repo={consent[1]} ticket={consent[2]} /> : <Shell />,
 )
 
-function Conflicts() {
-  const { pulls, popup, holds, rules, busy, mutate, setToast, pr, user, repo } = useApp()
-  const [confirm, request] = useState('')
-  const pairs = []
+// Both agents receive the same alert in opposite directions. Keep every
+// distinct resource match, even when only one agent's truncated list has it.
+function useFindings() {
+  const { leases, pulls, holds } = useApp()
+  const byIssue = new Map(leases.map((l) => [l.issue, l]))
+  const plans = new Map()
+  for (const lease of leases) {
+    for (const alert of lease.alerts || []) {
+      const sides = [
+        { issue: lease.issue, lease, claim: alert.own },
+        { issue: alert.issue, lease: byIssue.get(alert.issue), claim: alert.peer },
+      ].sort((a, b) => a.issue - b.issue)
+      const key = JSON.stringify(
+        sides.map(({ issue, claim }) => [issue, claim.kind, claim.key, claim.op]),
+      )
+      plans.set(key, { key, sides, advice: alert.advice })
+    }
+  }
+  const pairs = new Map()
+  const byNum = new Map(pulls.map((p) => [p.num, p]))
+  const paused = new Set(holds.map((h) => h.num))
   for (const p of pulls)
     for (const link of p.detail.conflicts || []) {
-      const other = pulls.find((x) => x.num === link.number)
-      if (
-        other &&
-        !pairs.some((x) => x.a === other && x.b === p) &&
-        !holds.some((h) => [p.num, other.num].includes(h.num))
-      )
-        pairs.push({ a: p, b: other, link })
+      const other = byNum.get(link.number)
+      if (!other || paused.has(p.num) || paused.has(other.num)) continue
+      const key = [p.num, other.num].sort((a, b) => a - b).join('-')
+      // The reverse review describes the same pair with the inputs swapped.
+      if (!pairs.has(key)) pairs.set(key, { a: p, b: other, link })
     }
+  const reviews = pulls.filter(
+    (p) =>
+      p.detail.warnings?.length ||
+      p.detail.probes?.some(
+        (probe) =>
+          !p.detail.conflicts?.some((c) => c.number === probe.number && c.evidence === probe.summary),
+      ) ||
+      (blocked(p) && !paused.has(p.num) && !p.detail.conflicts?.some((c) => byNum.has(c.number))),
+  )
+  return {
+    plans: [...plans.values()],
+    pairs: [...pairs.values()],
+    reviews,
+    holds,
+    truncated: leases.some((l) => l.moreAlerts),
+  }
+}
+
+function ConflictSummary() {
+  const { go, watchReports = [] } = useApp()
+  const failures = watchReports.filter((report) => report.failed)
+  const { plans, pairs, reviews, holds, truncated } = useFindings()
+  if (!plans.length && !pairs.length && !reviews.length && !holds.length && !failures.length) return null
+  const first = plans[0]
+  return (
+    <section className="panel findingSummary" aria-label="Current coordination">
+      <Waypoints size={22} aria-hidden="true" />
+      <div>
+        <h2>
+          {[
+            plans.length &&
+              plans.length +
+                (truncated ? '+' : '') +
+                (plans.length === 1 ? ' plan conflict' : ' plan conflicts'),
+            pairs.length && pairs.length + (pairs.length === 1 ? ' competing pair' : ' competing pairs'),
+            reviews.length && reviews.length + (reviews.length === 1 ? ' PR report' : ' PR reports'),
+            holds.length && holds.length + ' paused',
+            failures.length &&
+              failures.length +
+                (failures.length === 1 ? ' local failure report' : ' local failure reports'),
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </h2>
+        <p>
+          {first
+            ? 'Work check blocked · ' +
+              first.sides
+                .map(({ issue, claim }) => '#' + issue + ' ' + claim.op + ' ' + claim.key)
+                .join(' / ')
+            : failures[0]?.message ||
+              pairs[0]?.link.evidence ||
+              reviews[0]?.detail.warnings?.[0] ||
+              reviews[0]?.detail.probes?.[0]?.summary ||
+              reviews[0]?.detail.reason ||
+              holds[0]?.reason}
+        </p>
+      </div>
+      <Button onClick={() => go('Conflicts')}>
+        Review findings <ArrowRight />
+      </Button>
+    </section>
+  )
+}
+
+function WatchReports() {
+  const { watchReports = [] } = useApp()
+  if (!watchReports.length) return null
+  return (
+    <section className="panel" aria-label="Local agent reports">
+      <div className="panelHead">
+        <h2>Local agent reports</h2>
+        <span className="count">{watchReports.length}</span>
+      </div>
+      <p className="explain">
+        Local watchers submit these results automatically. They apply only to the exact commits tested.
+        Compare the commit IDs with the latest branches. These reports are informational and cannot
+        approve a pull request or block a merge.
+      </p>
+      {watchReports.map(({ name, at, failed, message }, i) => (
+        <div className="pair" key={i}>
+          <div className="between">
+            <span className={failed ? 'badge orange' : 'badge blue'}>
+              {failed ? <TriangleAlert size={14} /> : <Info size={14} />}
+              {failed ? 'Failure reported' : 'Local result'}
+            </span>
+            <small>
+              Received <time dateTime={at}>{new Date(at).toLocaleString()}</time>
+            </small>
+          </div>
+          <Agent name={name} />
+          <p>{message}</p>
+        </div>
+      ))}
+    </section>
+  )
+}
+
+function ProbeResults({ pull }) {
+  if (!pull.detail.probes?.length) return null
+  return (
+    <div className="probeResults">
+      <b>Calculated examples</b>
+      {pull.detail.probes.map((probe, i) => (
+        <p key={i}>
+          With #{probe.number} · {probe.summary}
+        </p>
+      ))}
+      <small>
+        Relay evaluated supported expressions. A full test of both branches still requires a trusted
+        runner.
+      </small>
+    </div>
+  )
+}
+
+function Conflicts() {
+  const { pulls, popup, rules, busy, mutate, setToast, pr, user, repo, go } = useApp()
+  const { plans, pairs, reviews, holds, truncated } = useFindings()
+  const [confirm, request] = useState('')
   const action = (path, msg, pauseId) => async () => {
     const key = pauseId || path
     if (confirm !== key) return request(key)
@@ -2336,19 +2478,51 @@ function Conflicts() {
   }
   return (
     <div className="stack conflicts">
-      <LocalReport key={repo.id} pulls={pulls} />
-      {user.practiceAvailable && (
-        <a className="panel listitem" href="/login-lab.html" target="_blank" rel="noopener">
-          <Workflow />
-          <div>
-            <b>Try a login conflict</b>
-            <small>
-              Test two working proposals together in a practice app. Your repository stays untouched.
-            </small>
+      <section className="panel">
+        <div className="panelHead">
+          <h2>Plan conflicts</h2>
+          <span className="count">
+            {plans.length}
+            {truncated && '+'}
+          </span>
+        </div>
+        {plans.map(({ key, sides, advice }) => (
+          <div className="pair" key={key}>
+            <div className="between">
+              <span className="badge orange">
+                <TriangleAlert size={14} />
+                Work check blocked
+              </span>
+            </div>
+            <h2>{advice}</h2>
+            <div className="pairgrid">
+              {sides.map(({ issue, lease, claim }) => (
+                <button
+                  className="pick"
+                  key={issue}
+                  disabled={!lease}
+                  onClick={() => popup('Lease details', lease)}
+                >
+                  {lease && <Agent name={lease.name} />}
+                  <b>
+                    Issue #{issue} · {claim.op} {claim.kind}
+                  </b>
+                  <code>{claim.key}</code>
+                  {lease && <small>View lease · {lease.paths.join(', ')}</small>}
+                </button>
+              ))}
+            </div>
           </div>
-          <ExternalLink size={17} />
-        </a>
-      )}
+        ))}
+        <p className="explain">
+          {plans.length
+            ? 'Ask the agents to revise their declarations or release the unused lease. Each agent must check again before continuing. A blocked check does not terminate a running process.'
+            : 'No conflicts between declared plans. Agents can share plans when they reserve files.'}
+          {truncated &&
+            ' Some agents have more than 20 matches. Resolve the visible conflicts and check again.'}
+        </p>
+      </section>
+      <WatchReports />
       <section className="panel">
         <div className="panelHead">
           <h2>Competing fixes</h2>
@@ -2363,6 +2537,11 @@ function Conflicts() {
               </span>
             </div>
             <h2>{pair.link.evidence || pair.a.detail.reason}</h2>
+            {pair.a.detail.probes?.some((probe) => probe.number === pair.b.num) && (
+              <small>
+                Calculated example · Run a combined test in a trusted environment to verify the behavior.
+              </small>
+            )}
             <div className="pairgrid">
               {[pair.a, pair.b].map((p) => (
                 <button key={p.num} onClick={() => pr(p)} className="pick">
@@ -2370,7 +2549,7 @@ function Conflicts() {
                   <b>
                     #{p.num} · {p.title}
                   </b>
-                  <code>{p.detail.files[0]}</code>
+                  <code>{p.detail.files.join(', ')}</code>
                 </button>
               ))}
             </div>
@@ -2386,8 +2565,41 @@ function Conflicts() {
             </div>
           </div>
         ))}
-        {!pairs.length && <Empty>No undecided overlaps</Empty>}
+        {!pairs.length && (
+          <Empty>No undecided overlaps reported. Check individual PRs for review requirements.</Empty>
+        )}
       </section>
+      {!!reviews.length && (
+        <section className="panel">
+          <div className="panelHead">
+            <h2>Pull request findings</h2>
+            <span className="count">{reviews.length}</span>
+          </div>
+          {reviews.map((p) => (
+            <div className="pair" key={p.num}>
+              <div className="between">
+                <Badge status={p.status} />
+                <small>{ago(p.updated)}</small>
+              </div>
+              <h2>
+                #{p.num} · {p.title}
+              </h2>
+              <p>{p.detail.reason}</p>
+              {p.detail.warnings?.map((warning, i) => (
+                <p className="warn" key={i}>
+                  {warning}
+                </p>
+              ))}
+              <ProbeResults pull={p} />
+              <div>
+                <Button onClick={() => pr(p)}>
+                  Review #{p.num} <ArrowRight />
+                </Button>
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
       <section className="panel">
         <div className="panelHead">
           <h2>Paused work</h2>
@@ -2471,6 +2683,25 @@ function Conflicts() {
           comparing two fixes. Existing reservations remain unchanged.
         </p>
       </section>
+      <div>
+        <Button onClick={() => go('Activity log')}>
+          <Activity />
+          View activity history
+        </Button>
+      </div>
+      <LocalReport key={repo.id} pulls={pulls} />
+      {user.practiceAvailable && (
+        <a className="panel listitem" href="/login-lab.html" target="_blank" rel="noopener">
+          <Workflow />
+          <div>
+            <b>Try a login conflict</b>
+            <small>
+              Test two working proposals together in a practice app. Your repository stays untouched.
+            </small>
+          </div>
+          <ExternalLink size={17} />
+        </a>
+      )}
     </div>
   )
 }

@@ -335,6 +335,12 @@ try {
     await page.getByRole('heading', { name: heading, exact: true, level: 1 }).waitFor()
     await click('Overview')
   }
+  assert.equal(await page.getByRole('button', { name: 'Review findings' }).count(), 0)
+  await click('Conflicts')
+  await see('Plan conflicts')
+  await page.getByText(/No conflicts between declared plans/).waitFor()
+  await page.getByText('Run combined tests when local branches change').click()
+  await see('bin/watch.js')
   await click('Settings')
   await see('Free local checks')
   assert.equal(await page.getByText('AI usage and limits').count(), 0)

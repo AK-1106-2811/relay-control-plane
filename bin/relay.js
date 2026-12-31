@@ -94,7 +94,9 @@ async function call(op, input = {}) {
       },
     })
   }
-  if (result.lease) {
+  if (result.lease && result.action === 'COORDINATE') {
+    result.instructions = result.reason || 'Resolve the plan conflict and check again before editing.'
+  } else if (result.lease) {
     result.instructions =
       'Use branch ' +
       result.lease.branch +
@@ -111,6 +113,24 @@ async function call(op, input = {}) {
 }
 const id = { type: 'string', description: 'Lease UUID' }
 const ttl = { type: 'integer', minimum: 5, maximum: 1440, description: 'Minutes from now' }
+const claims = {
+  type: 'array',
+  maxItems: 20,
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['kind', 'key', 'op'],
+    properties: {
+      kind: { type: 'string', enum: ['api', 'symbol', 'table', 'rule', 'config', 'event'] },
+      key: {
+        type: 'string',
+        description: 'Case-sensitive resource, e.g. accounts.email or /users/profile',
+        maxLength: 120,
+      },
+      op: { type: 'string', enum: ['use', 'change', 'remove', 'add'] },
+    },
+  },
+}
 const tools = [
   ...(process.env.RELAY_TASKS_FILE
     ? [
@@ -124,7 +144,7 @@ const tools = [
     : []),
   [
     'intent',
-    'Declare planned changes for an active lease. To replace or clear a plan, include intentVersion from status. On conflict reread the plan. Advisory only.',
+    'Declare planned changes for an active lease. Conflicts block edits and pushes. Coordinate, update the plan using intentVersion from status, then check again.',
     {
       id,
       intentVersion: {
@@ -132,24 +152,7 @@ const tools = [
         minimum: 0,
         description: 'Current plan version from relay_status',
       },
-      claims: {
-        type: 'array',
-        maxItems: 20,
-        items: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['kind', 'key', 'op'],
-          properties: {
-            kind: { type: 'string', enum: ['api', 'symbol', 'table', 'rule', 'config', 'event'] },
-            key: {
-              type: 'string',
-              description: 'Case-sensitive resource, e.g. accounts.email or /users/profile',
-              maxLength: 120,
-            },
-            op: { type: 'string', enum: ['use', 'change', 'remove', 'add'] },
-          },
-        },
-      },
+      claims,
     },
     ['id', 'claims'],
   ],
@@ -173,7 +176,7 @@ const tools = [
   ],
   [
     'status',
-    'Read coordination decisions before editing. Obey STOP and WAIT. After stopping, acknowledge the pause with relay_ack.',
+    'Read coordination decisions before editing. Obey STOP, WAIT and COORDINATE. After stopping, acknowledge the pause with relay_ack.',
     { id },
     [],
   ],
@@ -205,7 +208,7 @@ const tools = [
   ],
   [
     'reserve',
-    'Reserve an issue and file paths before editing. On conflict, do not edit.',
+    'Reserve an issue and paths before editing. Derive claims for affected shared resources from the task and code. Include them with the reservation. Stop on COORDINATE or WAIT.',
     {
       issue: { type: 'integer', minimum: 1 },
       paths: {
@@ -215,6 +218,7 @@ const tools = [
         description: 'Relative paths. End folders with /.',
       },
       ttl,
+      claims: { ...claims, minItems: 1 },
       requestKey: { type: 'string' },
       section: {
         type: 'string',
@@ -290,12 +294,24 @@ async function nextTask(file) {
   }
   return call('next', plan)
 }
+async function reservationClaims() {
+  if (!process.env.RELAY_PLAN_FILE) return
+  const plan = JSON.parse(await readFile(process.env.RELAY_PLAN_FILE, 'utf8'))
+  if (!Array.isArray(plan?.claims) || !plan.claims.length)
+    throw Error('RELAY_PLAN_FILE must declare at least one claim.')
+  return plan.claims
+}
 try {
   if (action === 'mcp') await mcp()
-  else if (action === 'next') console.log(JSON.stringify(await nextTask(args[0])))
-  else if (action === 'intent') {
+  else if (action === 'next') {
+    const result = await nextTask(args[0])
+    console.log(JSON.stringify(result))
+    if (result.action === 'COORDINATE') process.exitCode = 3
+  } else if (action === 'intent') {
     const { claims, intentVersion } = JSON.parse(await readFile(args[1], 'utf8'))
-    console.log(JSON.stringify(await call('intent', { id: args[0], claims, intentVersion }), null, 2))
+    const result = await call('intent', { id: args[0], claims, intentVersion })
+    console.log(JSON.stringify(result, null, 2))
+    if (result.action === 'COORDINATE') process.exitCode = 3
   } else if (action === 'request-run' || action === 'run-status') {
     const result =
       action === 'request-run'
@@ -314,6 +330,7 @@ try {
             ? {
                 issue: Number(args[0]),
                 paths: args.slice(1),
+                claims: await reservationClaims(),
                 requestKey: process.env.RELAY_REQUEST_KEY,
                 section: process.env.RELAY_SECTION,
                 wait: process.env.RELAY_WAIT === '1',
@@ -324,6 +341,7 @@ try {
     const result = await call(action, input)
     console.log(JSON.stringify(result, null, 2))
     if (result.waiting) process.exitCode = 4
+    if (result.action === 'COORDINATE') process.exitCode = 3
   } else {
     console.error(
       'Usage: node bin/relay.js next TASKS.json | intent UUID PLAN.json | request-run INTENT.json | run-status UUID | reserve ISSUE PATH... | list | status [UUID] | check UUID BRANCH FILE... | ack UUID PAUSE_ID | cancel UUID | renew UUID [minutes] | release UUID | mcp',

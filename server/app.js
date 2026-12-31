@@ -1,4 +1,5 @@
 import { publish } from './intents.js'
+import { reportComparison } from './comparisons.js'
 import { hostedMcp } from './hosted-mcp.js'
 import express from 'express'
 import { runRoutes, runs, freezeRuns } from './runs.js'
@@ -475,6 +476,9 @@ export function application(
     next()
   })
   if (!publicFree) runRoutes(app, db, demo, client, runModel)
+  app.post('/v1/comparisons', async (req, res) =>
+    res.json(await req.workspace((t) => reportComparison(t, req.repo.id, req.owner, req.body))),
+  )
   app.get('/v1/leases', async (req, res) =>
     res.json(
       await req.workspace((t) =>

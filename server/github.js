@@ -2,6 +2,7 @@ import { createPrivateKey, createHmac, timingSafeEqual, randomUUID } from 'node:
 import { SignJWT } from 'jose'
 import { enqueue, fail, log } from './db.js'
 import { handoff } from './leases.js'
+import { issuePlan } from './intents.js'
 import { githubDelay } from './github-limits.js'
 const env = process.env
 export function signature(raw, sig, secret) {
@@ -235,6 +236,8 @@ async function disconnect(db, repo) {
   )
   await db.all('update agents set revoked=true,secret=null where repo=$1', args)
   await db.all('update leases set released=now() where repo=$1 and released is null', args)
+  await db.all('delete from issue_plans where repo=$1', args)
+  await db.all('delete from watch_reports where repo=$1', args)
   await db.all('delete from controlled_runs where repo=$1', args)
   // Archive once, before maintenance can expire the disconnected team's history.
   // Never copy job payloads, cache data or agent credentials into the archive.
@@ -346,7 +349,7 @@ export async function ingest(db, event, delivery, p) {
   if (event === 'push' && p.ref !== 'refs/heads/' + p.repository.default_branch) return 'ignored'
   if (
     event === 'issues' &&
-    !['closed', 'edited', 'reopened', 'deleted', 'transferred'].includes(p.action)
+    !['opened', 'closed', 'edited', 'reopened', 'deleted', 'transferred'].includes(p.action)
   )
     return 'ignored'
   if (
@@ -371,6 +374,27 @@ export async function ingest(db, event, delivery, p) {
     [id, installation],
   )
   if (!repo) return 'unconnected'
+  if (
+    event === 'issues' &&
+    Number.isSafeInteger(p.issue?.number) &&
+    p.issue.number > 0 &&
+    p.issue.number <= 2147483647 &&
+    Number.isFinite(Date.parse(p.issue.updated_at))
+  ) {
+    const inferred =
+      ['opened', 'edited', 'reopened'].includes(p.action) && p.issue.state === 'open'
+        ? issuePlan(p.issue.title)
+        : undefined
+    // Keep a short-lived tombstone so a delayed delivery cannot restore an older title.
+    await db.all(
+      `insert into issue_plans(repo,issue,changed,claims) values($1,$2,$3,$4)
+      on conflict(repo,issue) do update set changed=excluded.changed,claims=excluded.claims,at=now()
+      where issue_plans.changed < excluded.changed or
+        (issue_plans.changed = excluded.changed and excluded.claims is null)`,
+      [id, p.issue.number, p.issue.updated_at, inferred ? JSON.stringify(inferred) : null],
+    )
+    if (p.action === 'opened') return 'accepted'
+  }
   await db.all('update repos set name=$2,branch=$3 where id=$1', [
     id,
     p.repository.full_name,

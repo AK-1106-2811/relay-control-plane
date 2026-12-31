@@ -154,6 +154,13 @@ ALTER TABLE leases ADD COLUMN IF NOT EXISTS section text;
 ALTER TABLE leases ADD COLUMN IF NOT EXISTS intent jsonb;
 ALTER TABLE leases ADD COLUMN IF NOT EXISTS intent_version integer NOT NULL DEFAULT 0;
 ALTER TABLE waitlist ADD COLUMN IF NOT EXISTS section text;
+ALTER TABLE waitlist ADD COLUMN IF NOT EXISTS claims jsonb;
+ALTER TABLE leases ADD COLUMN IF NOT EXISTS issue_inferred boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS issue_plans (
+  repo text REFERENCES repos ON DELETE CASCADE, issue integer NOT NULL,
+  changed timestamptz NOT NULL, claims jsonb, at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY(repo, issue)
+);
 ALTER TABLE repos ADD COLUMN IF NOT EXISTS disconnected_at timestamptz;
 CREATE INDEX IF NOT EXISTS disconnected_repos ON repos(disconnected_at) WHERE disabled;
 -- Operator-only history, isolated from the live workspace even on same-install reconnects.
@@ -191,3 +198,8 @@ CREATE TABLE IF NOT EXISTS controlled_runs (
 );
 CREATE INDEX IF NOT EXISTS controlled_recent ON controlled_runs(repo,updated DESC);
 CREATE INDEX IF NOT EXISTS controlled_active ON controlled_runs(repo,state);
+CREATE TABLE IF NOT EXISTS watch_reports (
+ repo text NOT NULL, agent uuid NOT NULL, failed boolean NOT NULL,
+ message text NOT NULL, at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(repo,agent), FOREIGN KEY(repo,agent) REFERENCES agents(repo,id) ON DELETE CASCADE
+);

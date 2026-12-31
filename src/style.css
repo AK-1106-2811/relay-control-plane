@@ -1681,6 +1681,39 @@ body:has(dialog[open]) {
   }
 }
 
+.findingSummary {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 18px 22px;
+  border-left: 4px solid #7860db;
+}
+.findingSummary > svg {
+  color: var(--primary);
+}
+.findingSummary > div {
+  flex: 1 1 275px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.findingSummary p,
+.probeResults p {
+  margin: 5px 0 0;
+  line-height: 1.55;
+  font-size: 13px;
+}
+.probeResults {
+  background: #f5f4ff;
+  padding: 14px 16px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.probeResults small {
+  display: block;
+  margin-top: 8px;
+  line-height: 1.5;
+}
 .pair {
   padding: 20px 22px;
   border-top: 1px solid var(--line);
@@ -1740,6 +1773,9 @@ body:has(dialog[open]) {
   font-size: 12px;
 }
 @media (max-width: 640px) {
+  .findingSummary > svg {
+    display: none;
+  }
   .pairgrid {
     grid-template-columns: 1fr;
   }

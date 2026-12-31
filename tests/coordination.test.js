@@ -31,7 +31,7 @@ test('segment boundaries, resource kinds, read pairs and output cap', () => {
   assert.equal(many[0].alerts.length, 20)
   assert.ok(many[0].moreAlerts)
 })
-test('only live owned plans contribute to user and agent advice', async (t) => {
+test('only live owned plans block conflicting work', async (t) => {
   const db = await connect()
   t.after(() => db.close())
   await seed(db)
@@ -51,7 +51,7 @@ test('only live owned plans contribute to user and agent advice', async (t) => {
   assert.equal((await instructions(db, a.agent))[0].alerts[0].issue, 112)
   assert.equal((await snapshot(db, 'demo')).leases.find((l) => l.id === a.id).alerts.length, 1)
   const check = () => checkWork(db, b.agent, b.id, { branch: b.branch, paths: b.paths })
-  assert.equal((await check()).alerts.length, 1)
+  await assert.rejects(check(), { status: 409, message: /Plan conflict with #111/ })
   await put(a, [], a.agent, 1)
   assert.equal((await check()).alerts.length, 0)
   await put(a, [claim('users', 'change')], a.agent, 2)

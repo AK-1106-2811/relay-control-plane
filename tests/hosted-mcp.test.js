@@ -281,6 +281,23 @@ test('SDK clients coordinate leases, enforce file scope, separate private projec
   assert.equal((await api('mcp/tasks', { agent, tasks }, 'one', '2')).status, 409)
   await checked(await api('mcp/tasks', { agent, tasks }))
   assert.equal((await other.call('next')).lease.issue, 12)
+  const clash = await owner.call('reserve', {
+    issue: 13,
+    paths: ['provider.js'],
+    requestKey: 'auto13',
+    claims: [{ kind: 'symbol', key: 'total', op: 'remove' }],
+  })
+  assert.equal(clash.action, 'COORDINATE')
+  const denied = await owner.call('check', {
+    id: clash.lease.id,
+    branch: clash.lease.branch,
+    paths: ['provider.js'],
+  })
+  assert.equal(denied.allowed, false)
+  assert.equal(denied.alerts[0].issue, 12)
+  assert.equal((await other.call('status'))[0].action, 'COORDINATE')
+  await owner.call('release', { id: clash.lease.id })
+  assert.equal((await other.call('status'))[0].action, 'WORK')
   assert.deepEqual(await owner.call('release', { id: lease.id }), { ok: true })
   assert.ok((await db.one('select last_contact from agents where id=$1', [agent])).last_contact)
   await checked(await api('agents/' + agent + '/revoke', {}))

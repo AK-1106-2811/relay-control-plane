@@ -1,5 +1,6 @@
 import { annotate, claim, normalizeClaims, publish } from './intents.js'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { usage } from './meter.js'
 import { z } from 'zod'
 import { fail, lock, log, token, hash, enqueue } from './db.js'
@@ -11,6 +12,7 @@ const spec = z
     paths: z.array(z.string().min(1).max(400)).min(1).max(80),
     ttl: duration.optional(),
     wait: z.boolean().optional(),
+    claims: z.array(claim).min(1).max(20).optional(),
     section: z
       .string()
       .regex(/^[a-zA-Z_$][a-zA-Z0-9_$.-]{0,79}$/)
@@ -146,7 +148,7 @@ function scope(data, controlled = false) {
 }
 async function occupied(db, repo) {
   const active = await db.all(
-    `select l.id,l.issue,l.paths,l.section,l.expires,a.name from leases l join agents a on a.id=l.agent
+    `select l.id,l.issue,l.paths,l.section,l.expires,l.intent,a.name from leases l join agents a on a.id=l.agent
  where l.repo=$1 and l.released is null and l.expires>clock_timestamp()`,
     [repo],
   )
@@ -206,7 +208,7 @@ export async function reserveNext(db, repo, agent, input) {
   )
   const held = await db.all('select issue from holds where repo=$1', [repo])
   const onHold = (task) => held.some((h) => h.issue === task.issue)
-  let task, lease
+  let task, result
   if (prior) {
     task = tasks.find((t) => t.issue === prior.issue)
     if (
@@ -218,23 +220,40 @@ export async function reserveNext(db, repo, agent, input) {
     )
       fail(409, 'Request key already used')
     if (onHold(task)) fail(423, 'Assignment paused. Check status.', { action: 'STOP' })
-    lease = prior
+    result = await withPlan(db, prior, task.claims)
   } else {
     const waiting = await pendingAfterHandoff(db, repo)
     const { active, rules } = await occupied(db, repo)
     const busy = [...active, ...waiting]
-    task = tasks.find((t) => !onHold(t) && !collision(busy, rules, t.issue, t.paths, null, t.section))
+    const available = tasks.filter(
+      (t) => !onHold(t) && !collision(busy, rules, t.issue, t.paths, null, t.section),
+    )
+    // Prefer useful independent work. If every file-free choice conflicts,
+    // retain the first reservation and present the actionable coordination gate.
+    task =
+      available.find((t) => {
+        const candidate = { id: 'candidate', issue: t.issue, intent: t.claims }
+        annotate([...active, candidate], [candidate])
+        return !candidate.alerts.length
+      }) ?? available[0]
     // Commit any handoff to older waiters even when this caller gets no work.
     if (!task) return { error: 'No available task. Nothing reserved or queued.', action: 'WAIT' }
-    lease = (await allocate(db, repo, { ...task, agent, name, requestKey, ttl: data.ttl || config.ttl }))
-      .lease
+    result = await allocate(db, repo, { ...task, agent, name, requestKey, ttl: data.ttl || config.ttl })
   }
-  // publish rejects a changed plan on retry. It runs inside the acquisition transaction.
-  const plan = await publish(db, repo, agent, lease.id, { claims: task.claims })
+  const { lease, ...plan } = result
   const { id, branch, issue, paths, section, expires } = lease
+  return { lease: { id, branch, issue, paths, section, expires }, ...plan }
+}
+
+// Acquisition, queued handoff and retry all use the same transaction-bound
+// publisher. Never report a grant with an unpublished or stale plan.
+async function withPlan(db, lease, claims) {
+  if (!claims) return { lease }
+  const plan = await publish(db, lease.repo, lease.agent, lease.id, { claims })
   return {
-    lease: { id, branch, issue, paths, section, expires },
+    lease: { ...lease, intent: plan.intent, intent_version: plan.intentVersion },
     intentVersion: plan.intentVersion,
+    ...(plan.action && { action: plan.action, reason: plan.reason }),
     alerts: plan.alerts,
     moreAlerts: !!plan.moreAlerts,
   }
@@ -244,6 +263,7 @@ export async function reserve(db, repo, input, owner = null, renew = null, contr
   const config = await reservationConfig(db, repo, controlled)
   let old
   if (renew) {
+    if (input.claims !== undefined) fail(400, 'Update plans separately when renewing a reservation.')
     old = await db.one('select * from leases where repo=$1 and id=$2 and released is null', [
       repo,
       z.uuid().parse(renew),
@@ -259,6 +279,10 @@ export async function reserve(db, repo, input, owner = null, renew = null, contr
     }
   }
   const data = spec.parse(input)
+  if (data.claims) {
+    if (controlled) fail(400, 'Only ordinary reservations can declare a plan.')
+    data.claims = normalizeClaims(data.claims)
+  }
   const waiting = await pendingAfterHandoff(db, repo)
   if (owner && data.agent && owner !== data.agent) fail(403, 'Agent mismatch')
   const agent = owner || data.agent
@@ -273,14 +297,16 @@ export async function reserve(db, repo, input, owner = null, renew = null, contr
       [repo, agent, data.requestKey],
     )
     if (prior) {
+      if (!data.claims && prior.issue_inferred) data.claims = prior.intent
       if (
         !prior.active ||
+        prior.intent_version !== (data.claims ? 1 : 0) ||
         prior.section !== (data.section ?? null) ||
         prior.issue !== data.issue ||
         JSON.stringify(prior.paths) !== JSON.stringify(paths)
       )
         fail(409, 'Request key already used')
-      return { lease: prior }
+      return withPlan(db, prior, data.claims)
     }
   }
 
@@ -288,6 +314,7 @@ export async function reserve(db, repo, input, owner = null, renew = null, contr
   if (prior && (data.wait || (data.requestKey && prior.request_key === data.requestKey))) {
     if (
       prior.issue !== data.issue ||
+      !isDeepStrictEqual(prior.claims, data.claims ?? null) ||
       prior.section !== (data.section ?? null) ||
       JSON.stringify(paths) !== JSON.stringify(prior.paths) ||
       prior.request_key !== (data.requestKey ?? null)
@@ -309,8 +336,8 @@ export async function reserve(db, repo, input, owner = null, renew = null, contr
         agent,
       ])
       const row = await db.one(
-        `insert into waitlist(id,repo,agent,issue,paths,ttl,request_key,section,expires)
- values($1,$2,$3,$4,$5,$6,$7,$8,least(clock_timestamp()+interval '2 hours',
+        `insert into waitlist(id,repo,agent,issue,paths,ttl,request_key,section,claims,expires)
+ values($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,least(clock_timestamp()+interval '2 hours',
          (select key_expires from agents where id=$3))) returning *`,
         [
           randomUUID(),
@@ -321,6 +348,7 @@ export async function reserve(db, repo, input, owner = null, renew = null, contr
           data.ttl || config.ttl,
           data.requestKey ?? null,
           data.section ?? null,
+          data.claims ? JSON.stringify(data.claims) : null,
         ],
       )
       await log(db, repo, 'queue', a.name + ' joined the waiting list for #' + data.issue)
@@ -341,7 +369,13 @@ export async function reserve(db, repo, input, owner = null, renew = null, contr
       },
     }
   }
-  return allocate(db, repo, { ...data, agent, paths, name: a.name, ttl: data.ttl || config.ttl }, renew)
+  return allocate(
+    db,
+    repo,
+    { ...data, agent, paths, name: a.name, ttl: data.ttl || config.ttl },
+    renew,
+    controlled,
+  )
 }
 
 function collision(active, rules, issue, paths, renew, section) {
@@ -376,8 +410,9 @@ function collision(active, rules, issue, paths, renew, section) {
 async function allocate(
   db,
   repo,
-  { agent, name, issue, paths, ttl, requestKey, ticket, section },
+  { agent, name, issue, paths, ttl, requestKey, ticket, section, claims },
   renew,
+  controlled = false,
 ) {
   const id = renew || ticket || randomUUID()
   const lease = renew
@@ -411,7 +446,26 @@ async function allocate(
     renew ? 'renew' : 'lease',
     `${name} ${renew ? 'renewed' : 'reserved'} ${paths[0]}${paths.length > 1 ? ' +' + (paths.length - 1) : ''} for #${issue}`,
   )
-  return { lease }
+  if (!renew && !claims && !controlled) {
+    const inferred = await db.one(
+      "select claims from issue_plans where repo=$1 and issue=$2 and at>now()-interval '30 days'",
+      [repo, issue],
+    )
+    if (inferred?.claims) {
+      claims = inferred.claims
+      lease.issue_inferred = true
+      await db.all('update leases set issue_inferred=true where id=$1', [lease.id])
+      await log(
+        db,
+        repo,
+        'lease',
+        'Inferred a plan for #' +
+          issue +
+          ' from its GitHub issue title. Check the planned resource before editing.',
+      )
+    }
+  }
+  return withPlan(db, lease, claims)
 }
 
 const pending = (db, repo) =>
@@ -554,6 +608,13 @@ export async function snapshot(db, id, compact = false) {
     repo,
     agents,
     leases: annotate(leases),
+    watchReports: await db.all(
+      `select a.name,w.at,w.failed,w.message from watch_reports w
+      join agents a on a.repo=w.repo and a.id=w.agent
+      where w.repo=$1 and not a.revoked and w.at>now()-interval '30 days'
+      order by w.at desc`,
+      [id],
+    ),
     waiting: await pending(db, id),
     pulls,
     events,

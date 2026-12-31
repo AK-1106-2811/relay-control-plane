@@ -164,7 +164,11 @@ Send `Authorization: Bearer AGENT_KEY`. POST requests require `Content-Type: app
 
 ## Warn other agents about a planned change
 
-After reserving files and before editing, create a UTF-8 plan.json with just shared identifiers. For example, the database agent intends to remove a column.
+Derive the resources you change or depend on from the assigned task and code. Include `claims` directly in `relay_reserve` or in the HTTP reservation. The CLI accepts `RELAY_PLAN_FILE` pointing to a UTF-8 JSON file containing the same array under `claims`. A queued plan takes effect at handoff. If omitted, a [supported GitHub issue title](docs/unattended.md) can supply the initial plan. Read the returned plan and check status. If the initial plan is incomplete, update it before editing.
+
+**Stop on COORDINATE.** The reservation can remain active while work is blocked. The CLI returns exit 3 on a conflicting plan. Never erase a genuine dependency to make a check pass. Agree on a replacement, change the affected plans, or have the owner release work that is no longer needed. Check again before continuing.
+
+For example, a database agent removing a column could use this plan.json.
 
 ```json
 {"claims":[{"kind":"table","key":"users.email","op":"remove"}]}
@@ -181,9 +185,9 @@ The MCP equivalent is `relay_intent` with `id` and `claims`. HTTP clients post t
 
 The first declaration on a new lease can omit `intentVersion`. After that, read the current plan and `intentVersion` from status before replacing the full plan or clearing it. For example, if the version is 1, send `{"intentVersion":1,"claims":[]}` to clear it. Each change advances the version, even a clear. Repeating the current plan is safe. On HTTP 409 or CLI exit 3, read status and reconcile the change before retrying. Older adapters must be updated to edit a published plan.
 
-**Optional strict check.** Set `RELAY_REQUIRE_CLEAR_PLAN=1` in the trusted runner or MCP adapter environment and require a successful `check` before each edit. A missing plan, an older host without plan support or any plan warning now stops that adapter with WAIT and CLI exit 3. Existing STOP and review requirements still take priority. This option affects the configured adapter only. Independent clients can still write outside it. A peer that never declares a dependency may remain invisible.
+**Optional strict check.** The server already denies conflicting work checks. Set `RELAY_REQUIRE_CLEAR_PLAN=1` in the trusted runner or MCP adapter environment to also refuse a missing plan or an older host without plan support. Existing STOP and review requirements still take priority. Independent clients can still write outside the adapter. A peer without a known plan may remain invisible.
 
 - Choose one operation per resource from `use`, `add`, `change`, `remove`. Declare at most 20 resources.
 - Match the kind and exact spelling. Use slash-separated API paths such as `/cart/pay` for `api`. The server adds a missing initial slash and counts it toward the 120-character limit. Use dot-separated names for `symbol`, `table`, `rule`, `config` and `event`. Parent names match children. Two readers are compatible. Different labels for the same resource can miss each other.
 - Check `alerts` on the response, `relay_status` and successful `relay_check` results. Poll again before editing. If `moreAlerts` is true only the first 20 are shown. Coordinate an interface, migration order or owner with the maintainer. Follow the existing STOP, WAIT, branch, review and scope rules regardless of advice. An empty alert list does not guarantee compatibility.
-- Maintainers can see active declarations in **File leases → Planned changes**. The panel appears when a plan is present.
+- Maintainers can see active conflicts in **Conflicts** and declarations in **File leases → Planned changes**. Activity retains conflict events after release.

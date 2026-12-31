@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { enqueue, fail, hash, lock, log } from './db.js'
 import { boilerplateLines, calculation, editSpan, separate } from './edits.js'
+import { behavior, compareBehavior } from './behavior.js'
 
 // Configuring a provider on a host never opts a tenant into sharing code.
 export function providerReady(env = process.env) {
@@ -114,7 +115,7 @@ export function indexChanges(files) {
       if (formula.startsWith('reduction:')) calculations.set('reduction', change)
     }
   }
-  return { changes, paths, signatures, calculations }
+  return { changes, paths, signatures, calculations, behavior: behavior(files) }
 }
 
 // A helper name suggests a test to run. It cannot tell us the rate or
@@ -138,8 +139,30 @@ export function localReview(target, peers) {
     warnings = [],
     annotations = []
   const ours = (target.changes ??= indexChanges(target.files))
+  const probes = []
+  warnings.push(...ours.behavior.warnings)
   for (const peer of peers) {
     const theirs = (peer.changes ??= indexChanges(peer.files))
+    const finding = compareBehavior(ours.behavior, theirs.behavior)
+    if (finding) {
+      const { spot, relation, evidence } = finding
+      const number = peer.pr.number
+      conflicts.push({ number, relation, evidence: evidence.slice(0, 800) })
+      if (finding.probe && probes.length < 12) probes.push({ number, summary: evidence.slice(0, 800) })
+      if (
+        annotations.length < 50 &&
+        spot.line > 0 &&
+        target.files.some((f) => f.filename === spot.path && f.status !== 'removed')
+      )
+        annotations.push({
+          path: spot.path,
+          start_line: spot.line,
+          end_line: spot.line,
+          annotation_level: 'warning',
+          message: 'PR #' + number + ' · ' + evidence.slice(0, 800),
+        })
+      continue
+    }
     for (const change of ours.changes) {
       const duplicate = theirs.signatures.get(change.signature)
       const sameFile = change.paths.map((p) => theirs.paths.get(pathKey(p))).find(Boolean)
@@ -180,6 +203,7 @@ export function localReview(target, peers) {
       status: 'Overlap',
       reason: 'Local checks found competing changes. Coordinate before editing again.',
       conflicts,
+      ...(probes.length && { probes }),
       warnings,
       annotations,
     }
