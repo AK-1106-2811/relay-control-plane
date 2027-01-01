@@ -4,6 +4,8 @@
 
 Start with the row closest to the behavior you want to change. Read the names after `test(` in each file. They describe what should happen. An assertion is a line that checks the actual result against the expected one.
 
+For the separate [comparison with Agent Coord, Foremerge and Radar](../../benchmarks/README.md), start with the results for ten task pairs and seven branch pairs. Reproducing it requires the other tools.
+
 ## Run a small check first
 
 Open PowerShell in the project folder with Node.js 24 and the project dependencies installed. Use a local development environment with `RELAY_TEST_DB` unset for the default embedded tests. On a fresh checkout, `npm ci` installs the locked dependencies and replaces any existing `node_modules` folder.
